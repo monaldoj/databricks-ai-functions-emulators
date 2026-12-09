@@ -32,25 +32,94 @@ that power them.
 
 ## Notebooks
 
-### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 emulator
+### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, and Outlook
 
-Builds and deploys an MLflow pyfunc model that reproduces `ai_parse_document` 2.0 using
-Databricks Foundation Model APIs.
+**Version 1.0.0.** Builds and deploys an MLflow pyfunc model
+(`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
+parses PDF, PNG, JPEG, DOCX, XLSX, PPTX, and Outlook `.msg` files into the
+`ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
+needed. Output is the 2.0 JSON string in a `response` column, validated against a strict
+Pydantic model (`extra="forbid"`), behind a **CPU** Model Serving endpoint: all inference
+is remote FMAPI, so no GPU is needed.
 
-- PDF pages are rasterized locally (`pypdfium2`) and sent as base64 images to a
-  **vision endpoint**, which extracts OCR text spans with bounding boxes and region
-  captions.
-- A **reformat endpoint** groups and classifies the OCR spans into the
-  `ai_parse_document` 2.0 element taxonomy (`text`, `table`, `figure`, `title`,
-  `section_header`, …).
-- **Deterministic finalization** replaces model-controlled IDs/pages/metadata with
-  authoritative values and validates the full envelope against a strict Pydantic
-  schema (`extra="forbid"`). If the LLM is unavailable, a schema-valid spans-only
-  fallback is returned.
-- Served behind a **CPU** Model Serving endpoint — all inference is remote FMAPI, so no
-  GPU is needed. Output is the `ai_parse_document` 2.0 JSON string in a `response`
-  column.
-- Includes smoke tests via `requests` and via SQL `ai_query`.
+- **PDF, PNG, JPEG** (vision pipeline, as of upstream commit `0111e6b`): pages are
+  rasterized locally (`pypdfium2`); a **vision endpoint** returns OCR spans with
+  bounding boxes and a **reformat endpoint** groups them into 2.0 elements, both with
+  structured outputs. Pages are processed concurrently under a 540 s per-request time
+  budget (pages that don't fit are listed in `error_status` as
+  `pages_skipped_time_budget`), with at most `MAX_OCR_PAGES` (1024) pages per request.
+  See [docs/parsers/raster.md](docs/parsers/raster.md), including what changed from the
+  upstream notebook at `0111e6b`.
+- **Office files** are read directly from their structure (pure Python). DOCX and XLSX
+  make no model calls; pictures on PPTX slides are OCR'd through the same vision
+  pipeline as PDF pages.
+- **Dispatch by type.** Each file type is a parser class (`PdfParser`, `PngParser`,
+  `JpegParser`, `DocxParser`, `XlsxParser`, `PptxParser`, `MsgParser`) in a `ParserRegistry`. Every file's format is identified from its content;
+  the declared `mime_type`, when given, must be a supported type and agree with it.
+  Supported: `.pdf`, `.png`, `.jpg`, `.docx`, `.xlsx`, `.pptx`, `.msg`. Everything else that can be
+  recognized (macro-enabled files, templates, slide shows, legacy `.doc`/`.xls`/`.ppt`,
+  password-protected files, other images) is rejected by name. A failed row returns a
+  schema-valid envelope with `row_error: <code>: <message>`, using stable codes
+  (`unsupported_format`, `content_mismatch`, `unrecognized_format`, `limit_exceeded`,
+  `invalid_request`, `parse_failed`).
+- **DOCX** (`python-docx`): Word styles set the element types, tables become HTML,
+  images with alt text become figures, and headers/footers are emitted once. A DOCX
+  stores no layout, so bounding boxes only keep reading order, and page numbers are
+  estimated from the file's page breaks (files never laid out by Word often have none
+  and come back as a single page).
+- **XLSX** (`openpyxl`): one page per worksheet;
+  sheet titles, table titles, notes, key/value blocks, and tables become elements, with
+  tables as HTML. Merged headers are expanded ("Q1 FY26 | Plan"), formulas use cached
+  results or are evaluated for a supported subset, and units are applied ($412.5M,
+  94.1%). Bounding boxes are the element's cell range.
+- **PPTX** (`python-pptx`): one page per slide; slide titles, text, tables (with
+  colspan/rowspan), chart data as tables, and pictures with alt text become elements,
+  in reading order, with real bounding boxes in points. Pictures (screenshots,
+  diagrams; not logos or icons) are OCR'd through the FMAPI vision pipeline, once per
+  distinct picture, and their text and tables are placed on the slide where the picture
+  is. Speaker notes are included as a marked text element. SmartArt is not extracted.
+- **Outlook .msg** (`olefile`, `compressed-rtf`): page 0 is the message (subject,
+  From/To/Cc/Date, body paragraphs from the plain-text, HTML, or RTF body). Supported
+  attachments (PDF, images, DOCX, XLSX, PPTX, nested .msg) are parsed by their own
+  parsers and follow as pages, each starting with an `Attachment: <name>` header;
+  others are listed in `error_status` as `attachment_skipped`.
+- **Versioning.** `EMULATOR_VERSION` (and each parser's `version`, in
+  `REGISTRY.versions`) is stamped on the MLflow run, `log_model` metadata, a
+  `versions.json` artifact, the registered model version (description and tag), and the
+  serving endpoint (tag). The serving logs carry it on a startup line, one line per row
+  (`parsed emulator=1.0.0 file=... parser=PdfParser/1.0.0 pages=... total_pages=... truncated=... page_errors=... ms=...`),
+  and every row failure. The response keeps the strict 2.0 schema, so
+  `metadata.version` is always `"2.0"`. The notebook shows its version at the top, and
+  each release updates the same model and endpoint in place; the smoke-test cell
+  prints the endpoint's `emulator_version` next to the notebook's and flags a mismatch.
+- **Large files.** A whole file is parsed in one request: up to 1024 pages, sheets, or
+  slides per row by default, and up to `MAX_OCR_PAGES` (1024) PDF pages. A PDF that
+  doesn't finish within the time budget returns the pages done and names the rest in
+  `error_status`; re-request them with `page_index` or `page_start` and `page_limit`. File
+  size, unpacked package size (zip bombs), and cells per sheet are also capped.
+- Includes a local check cell (runs before deployment; PDF, PNG, and PPTX pictures
+  through the real vision code with a stand-in FMAPI client, and in-memory .msg files)
+  and smoke tests via `requests` and SQL `ai_query`.
+
+Parser documentation: [docs/parsers/](docs/parsers/README.md) covers the overall parsing
+structure and its design decisions, with a page per parser ([PDF and images](docs/parsers/raster.md), [DOCX](docs/parsers/docx.md),
+[XLSX](docs/parsers/xlsx.md), [PPTX](docs/parsers/pptx.md), [Outlook .msg](docs/parsers/msg.md)) for its
+implementation, decisions, and known limits.
+
+Local tests: `tests/test_mock_data.py` loads the notebook's parser and model
+cells and runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/xlsx`,
+`mock_data/pptx`, and `mock_data/msg` through `predict()` (model calls go to a stand-in
+FMAPI client), checking schema validity, page selection, raw mode, and text coverage.
+For PDFs and PPTX pictures this tests rendering and the OCR and layout code paths, not
+OCR quality, which needs a real FMAPI endpoint. `mock_data/` is
+git-ignored; supply your own files there.
+
+```bash
+uv run --no-project --with "python-docx>=1.1.0,<2.0.0" --with "openpyxl>=3.1,<4.0" \
+    --with defusedxml --with "python-pptx>=1.0,<2.0" --with "pydantic==2.10.6" --with pandas \
+    --with olefile --with compressed-rtf --with pypdfium2 --with "openai>=1.37.0,<2.0.0" \
+    python tests/test_mock_data.py
+```
 
 ### `ai-prep-search-fmapi.ipynb` — `ai_prep_search` emulator
 
