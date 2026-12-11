@@ -321,6 +321,43 @@ Each range's elements keep their file-wide `page_id`s; element `id`s restart at 
 in each response. Every row re-sends the whole file, so ranges do not reduce the
 request size, only the response size.
 
+### Foundation Model API rate limits: raise the output-token limit for large files
+
+PDF pages, images, and PPTX pictures go through Foundation Model API pay-per-token
+endpoints (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`), which have per-workspace rate
+limits shared by every caller of the same model. The one large files run into is
+**output tokens per minute**: for `databricks-gemini-3-8-flash`, the default is
+100,000 output tokens per minute (input is 1,000,000). Every page uses output tokens
+twice: the OCR reply lists each text line with its bounding box, and the layout reply
+groups the lines into elements. A dense page can take a few thousand output tokens, so
+a long PDF, or several requests at once, can use a minute's limit in seconds.
+
+**Raising the output-token limit is advised before parsing larger files, such as
+PDFs of 5 MB or more, or decks with many screenshots, especially in volume.** At the
+default limit:
+
+- Calls are rejected with HTTP 429. The serving logs (logger
+  `ai_parse_document.vision`) show `ocr_page call attempt N failed` or
+  `page_layout call attempt N failed` warnings, and each call is retried with backoff,
+  up to `LLM_MAX_ATTEMPTS` (4) times.
+- The waiting uses up the 540 s time budget, so pages come back in
+  `pages_skipped_time_budget` (to re-request), and pages whose retries run out come
+  back as `page N: ocr_failed: RateLimitError ...`.
+
+To raise it, check the model's current limits in the workspace's AI Gateway page for
+the model, and ask the Databricks account team for a higher output-token limit for
+the model in `VISION_ENDPOINT` (and `REFORMAT_ENDPOINT`, if it is a different model).
+`system.serving.endpoint_usage` records the input and output tokens of each call, which
+shows how much a typical file uses. Until the limit is raised:
+
+- Lower `MAX_PAGE_CONCURRENCY` (default 6), and send fewer large files at once.
+- Request large PDFs in page ranges (`page_start`, `page_limit`), and re-request
+  pages listed in `pages_skipped_time_budget`.
+- Point `REFORMAT_ENDPOINT` at a different model: limits are per model, so the
+  layout calls then use their own limit.
+- For pictures in PPTX files, `PPTX_OCR_PICTURES = False` stops their OCR (their alt
+  text is still used).
+
 ## Limits
 
 Files come from users and are treated as untrusted. A row over any limit returns a
