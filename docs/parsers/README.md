@@ -387,6 +387,15 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   - XLSX array formulas (Ctrl+Shift+Enter) and data-table formulas saved without a
     cached result show as `#UNSUPPORTED`. In 1.0.0 they showed the openpyxl object's
     name.
+  - XLSX formulas without cached results (files written by scripts or exports): adds
+    SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP, HLOOKUP, INDEX,
+    MATCH, IFNA, CEILING, FLOOR; defined names; whole-column references; empty
+    arguments; `&` inside function arguments; error literals; and Excel's text
+    comparisons (without case; blank equals "" and 0). A formula that depends on an
+    unsupported one is now `#UNSUPPORTED` instead of `#VALUE!`, and text that starts
+    with "=" is shown as text. On the mock workbooks with cached results ignored, 96%
+    of formula cells are evaluated (79% in 1.0.0), all matching Excel. Workbooks
+    saved by Excel use their cached results, as before.
   - Output for `.docx`, `.xlsx`, `.pptx`, PDF, and image files is otherwise unchanged
     (the 85 Office mock files give identical elements in 1.0.0 and 1.1.0).
 - **1.0.0**: first release (PDF, PNG, JPEG, DOCX, XLSX, PPTX, .msg).

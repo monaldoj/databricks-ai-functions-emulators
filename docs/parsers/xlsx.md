@@ -121,14 +121,28 @@ classified by these rules, in order:
 
 - **Cached results** saved by Excel are used first.
 - **No cached result** (files written by scripts or exports): the formula is
-  evaluated. Supported: arithmetic, comparisons, `&`, cell and range references
-  (including other sheets), and SUM, MIN, MAX, AVERAGE, COUNT, COUNTA, ABS, ROUND,
-  ROUNDUP, ROUNDDOWN, AND, OR, NOT, IF, IFERROR, DATE, DATEVALUE, LEN, UPPER, LOWER,
-  TRIM, CONCATENATE, CONCAT.
-- **Errors:** Excel errors show as their codes (`#DIV/0!`, `#VALUE!`, `#REF!`;
-  circular references as `#CIRC!`). Anything unsupported (other functions, named
-  ranges, whole-column or structured references) shows as `#UNSUPPORTED`, never a
-  guessed value.
+  evaluated. Supported:
+  - Arithmetic, `%`, `&` (anywhere, including inside function arguments), and
+    comparisons as Excel makes them: text compared without case, a blank cell equal
+    to both `""` and `0`, and numbers < text < TRUE/FALSE.
+  - References: cells and ranges (including other sheets), whole columns (`A:A`;
+    used as a single value outside a function, a whole column means the cell in the
+    formula's own row, as in Excel), and defined names that refer to a cell, a range,
+    a whole column, a number, or TRUE/FALSE (workbook or sheet scope).
+  - Functions: SUM, MIN, MAX, AVERAGE, COUNT, COUNTA, ABS, ROUND, ROUNDUP, ROUNDDOWN,
+    CEILING, FLOOR, AND, OR, NOT, IF, IFERROR, IFNA, DATE, DATEVALUE, LEN, UPPER,
+    LOWER, TRIM, CONCATENATE, CONCAT; SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF,
+    AVERAGEIFS (criteria such as `">=10"`, `"<>West"`, and `"E*"` wildcards, text
+    without case); VLOOKUP, HLOOKUP (exact and approximate), INDEX, MATCH (0, 1, -1).
+  - Empty arguments (`IF(x, y, )`) count as 0, and error literals (`=#REF!`) are
+    Excel's errors.
+- **Errors:** Excel errors show as their codes (`#DIV/0!`, `#VALUE!`, `#REF!`,
+  `#N/A`; circular references as `#CIRC!`). Anything unsupported (other functions,
+  user-defined and add-in functions, array formulas, structured table references,
+  names that hold formulas) shows as `#UNSUPPORTED`, never a guessed value, and so
+  does every formula that depends on one, including through IFERROR.
+- **Text that starts with "="** (a cell typed with a leading apostrophe) is shown as
+  text, not evaluated.
 - **Safety:** formulas come from untrusted files. Each token is translated
   separately (numbers checked with `float()`, strings and sheet names quoted with
   `repr()`, functions matched against the list above), the resulting expression is
@@ -199,7 +213,14 @@ to `ws.iter_rows()`. The `<4.0` pin guards against changes.
 On 30 real workbooks in `mock_data/xlsx`, `tests/test_mock_data.py` finds every text cell
 of every sheet in the output, and requesting each workbook in 2-sheet ranges returns
 exactly the whole-workbook result. The same holds for 14 macro-enabled `.xlsm` workbooks
-(Apache POI test files), including one with array formulas saved without cached results. The local check cell covers formulas evaluated
+(Apache POI test files), including one with array formulas saved without cached results.
+
+Formula evaluation was checked by evaluating every formula cell in the 44 mock
+workbooks with their cached results ignored, and comparing with the results Excel
+saved: 6,116 formula cells; 5,883 evaluated (every one of the 5,876 with a saved
+result matches it), 107 Excel errors (each the error Excel saved), and 126
+`#UNSUPPORTED` (user-defined functions, array formulas, SLOPE, TEXT, LOOKUP, and
+cells that depend on them). The local check cell covers formulas evaluated
 without cached results, merged two-row headers, units, key/value blocks, notes, and the
 cell limit. The largest mock workbook (about 800 KB, 20 sheets) parses in about 1 s.
 
@@ -210,6 +231,11 @@ cell limit. The largest mock workbook (about 800 KB, 20 sheets) parses in about 
 - Rich-text formatting and hyperlink targets are dropped; the cell text is kept.
 - Array formulas (Ctrl+Shift+Enter) and data-table formulas are not evaluated: they
   show their cached result, or `#UNSUPPORTED` when the file has none.
+- Without cached results, functions outside the list above (for example SUMPRODUCT,
+  TEXT, LOOKUP, XLOOKUP, OFFSET, INDIRECT) and user-defined functions are
+  `#UNSUPPORTED`. On the mock workbooks evaluated with their cached results ignored,
+  96% of formula cells are evaluated (all matching Excel's saved results) and 2% are
+  `#UNSUPPORTED`; the rest are Excel errors that Excel shows too.
 - Not supported: the `.xltx` template, `.xls`, and `.xlsb`; each is rejected by name
   with `unsupported_format`.
 - Very large sheets are slower: blocks are found by scanning every row against every
