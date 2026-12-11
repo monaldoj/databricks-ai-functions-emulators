@@ -105,6 +105,12 @@ is remote FMAPI, so no GPU is needed.
   doesn't finish within the time budget returns the pages done and names the rest in
   `error_status`; re-request them with `page_index` or `page_start` and `page_limit`. File
   size, unpacked package size (zip bombs), and cells per sheet are also capped.
+- **FMAPI rate limits.** OCR and layout calls count against the workspace's Foundation
+  Model API limits, mainly output tokens per minute (100,000 by default for
+  `databricks-gemini-3-8-flash`). Raising that limit is advised before parsing larger
+  files, such as PDFs of 5 MB or more; at the default, pages come back in
+  `pages_skipped_time_budget` or as `ocr_failed`. See
+  [docs/parsers/README.md](docs/parsers/README.md#foundation-model-api-rate-limits-raise-the-output-token-limit-for-large-files).
 - Includes a local check cell (runs before deployment; PDF, PNG, and PPTX pictures
   through the real vision code with a stand-in FMAPI client, and in-memory .msg files)
   and smoke tests via `requests` and SQL `ai_query`.
