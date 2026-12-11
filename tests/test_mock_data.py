@@ -1,5 +1,5 @@
 """Run ai-parse-document-fmapi.ipynb over the mock files in mock_data/pdf, mock_data/docx,
-mock_data/xlsx, mock_data/pptx, and mock_data/msg (each Office folder also holds the
+mock_data/doc, mock_data/xlsx, mock_data/pptx, and mock_data/msg (each Office folder also holds the
 macro-enabled versions: .docm in docx, .xlsm in xlsx, .pptm and .ppsm in pptx). Model calls (PDF pages, PPTX pictures, and
 PDF and image attachments in .msg files) go to a stand-in Foundation Model API client that
 returns two fixed OCR lines per image, so the tests check routing, rendering, structure, and
@@ -14,7 +14,8 @@ and the Databricks SDK are stubbed), then for each file checks that:
 - page_limit / page_index select the right pages (sheets for XLSX),
 - requesting the file in page_start batches returns exactly the whole-file result,
 - reformat=False returns the raw pages shape,
-- extracted text covers the source: DOCX within 90-110% of visible body text;
+- extracted text covers the source: DOCX within 90-110% of visible body text; .doc
+  contains every word of the main story (read from the piece table by the test itself);
   XLSX contains every text cell; PPTX contains every paragraph on every slide and the
   speaker notes; .msg contains the subject and every paragraph of the plain-text body; every
   PDF page is rendered and goes through OCR and layout (it has elements).
@@ -24,7 +25,7 @@ Usage (from the repo root):
     uv run --no-project --with "python-docx>=1.1.0,<2.0.0" --with "openpyxl>=3.1,<4.0" \
         --with defusedxml --with "python-pptx>=1.0,<2.0" --with "pydantic==2.10.6" --with pandas \
         --with olefile --with compressed-rtf --with pypdfium2 --with "openai>=1.37.0,<2.0.0" \
-        python tests/test_mock_data.py [pdf|docx|xlsx|pptx|msg ...]
+        python tests/test_mock_data.py [pdf|docx|doc|xlsx|pptx|msg ...]
 """
 import base64
 import collections
@@ -41,9 +42,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 NOTEBOOK = REPO / "ai-parse-document-fmapi.ipynb"
-KINDS = sys.argv[1:] or ["pdf", "docx", "xlsx", "pptx", "msg"]
+KINDS = sys.argv[1:] or ["pdf", "docx", "doc", "xlsx", "pptx", "msg"]
 # Extensions per folder: the base format and its macro-enabled versions.
-EXTENSIONS = {"pdf": (".pdf",), "docx": (".docx", ".docm", ".dotm"), "xlsx": (".xlsx", ".xlsm", ".xltm"),
+EXTENSIONS = {"pdf": (".pdf",), "docx": (".docx", ".docm", ".dotm"), "doc": (".doc",), "xlsx": (".xlsx", ".xlsm", ".xltm"),
               "pptx": (".pptx", ".pptm", ".ppsm", ".potm"), "msg": (".msg",)}
 # Macro-enabled main-part content types -> the base type, so python-docx and python-pptx
 # (which accept only some of them) can read the source text for the coverage checks.
@@ -82,7 +83,7 @@ def load_notebook():
     cells = ["".join(c["source"]) for c in json.loads(NOTEBOOK.read_text())["cells"]]
     wanted = ("import base64", "# Exact ai_parse_document schema", "# Core: request errors",
               "# Vision pipeline (docs/parsers/raster.md)", "# Raster parsers (docs/parsers/raster.md)",
-              "# DOCX parser (docs/parsers/docx.md)", "# XLSX parser and its toolkit",
+              "# DOCX parser (docs/parsers/docx.md)", "# Legacy Word .doc parser", "# XLSX parser and its toolkit",
               "# PPTX parser (docs/parsers/pptx.md)", "# Outlook .msg parser", "# Registry and requests",
               "class AiParseDocumentModel")
     ns = {"__name__": "__main__", "CATALOG": "test", "SCHEMA": "test"}
@@ -150,6 +151,57 @@ def docx_coverage(raw, elements):
 
 def docx_pages(raw):
     return None  # page count comes from the parser itself
+
+
+# ---------------------------------------------------------------- .doc coverage
+def doc_words(raw):
+    """Words of the main story, read here from the piece table on its own (MS-DOC 2.4.1),
+    with field codes and control characters removed."""
+    import struct
+    import olefile
+    ole = olefile.OleFileIO(io.BytesIO(raw))
+    word = ole.openstream("WordDocument").read()
+    table = ole.openstream("1Table" if struct.unpack_from("<H", word, 10)[0] & 0x0200 else "0Table").read()
+    csw = struct.unpack_from("<H", word, 32)[0]
+    cslw = struct.unpack_from("<H", word, 34 + 2 * csw)[0]
+    ccp = struct.unpack_from("<i", word, 34 + 2 * csw + 2 + 12)[0]
+    fc_clx, lcb_clx = struct.unpack_from("<II", word, 34 + 2 * csw + 2 + 4 * cslw + 2 + 33 * 8)
+    clx = table[fc_clx:fc_clx + lcb_clx]
+    i = 0
+    while clx[i] == 1:
+        i += 3 + struct.unpack_from("<h", clx, i + 1)[0]
+    plc = clx[i + 5:i + 5 + struct.unpack_from("<I", clx, i + 1)[0]]
+    n = (len(plc) - 4) // 12
+    text = ""
+    for k in range(n):
+        cp0, cp1 = struct.unpack_from("<II", plc, 4 * k)
+        fc = struct.unpack_from("<I", plc, 4 * (n + 1) + 8 * k + 2)[0]
+        if cp0 >= ccp:
+            break
+        count = min(cp1, ccp) - cp0
+        if fc & 0x40000000:
+            start = (fc & 0x3FFFFFFF) // 2
+            text += word[start:start + count].decode("cp1252", errors="replace")
+        else:
+            text += word[fc:fc + 2 * count].decode("utf-16-le", errors="replace")
+    while True:  # innermost fields first: keep the result, drop the code
+        reduced = re.sub(r"\x13[^\x13\x15]*?(?:\x14([^\x13\x15]*))?\x15", lambda m: m.group(1) or "", text)
+        if reduced == text:
+            break
+        text = reduced
+    # Anchors for pictures, notes, and comments sit inside words: drop them. Paragraph,
+    # cell, line, and page marks separate words.
+    text = re.sub(r"[\x00-\x06\x08]", "", text.replace("\x1e", "-").replace("\x1f", ""))
+    text = re.sub(r"[\x07\x0a-\x1d]", " ", text)
+    return norm(text).split()
+
+
+def doc_coverage(raw, elements):
+    words = doc_words(raw)
+    output = set(norm(" ".join(plain_text(e).replace("\n", " ") for e in elements)).split())
+    missing = [w for w in words if w not in output]
+    assert not missing, f"{len(missing)} of {len(words)} words missing, e.g. {missing[:5]}"
+    return 1 - len(missing) / len(words) if words else 1.0
 
 
 # ---------------------------------------------------------------- XLSX coverage
@@ -322,6 +374,7 @@ def main():
     kinds = {
         "pdf": (ns["PdfParser"], pdf_coverage, pdf_pages),
         "docx": (ns["DocxParser"], docx_coverage, docx_pages),
+        "doc": (ns["DocParser"], doc_coverage, lambda raw: None),
         "xlsx": (ns["XlsxParser"], xlsx_coverage, xlsx_pages),
         "pptx": (ns["PptxParser"], pptx_coverage, pptx_pages),
         "msg": (ns["MsgParser"], msg_coverage, lambda raw: None),

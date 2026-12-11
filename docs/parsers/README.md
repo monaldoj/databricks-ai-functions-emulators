@@ -1,6 +1,6 @@
 # Parsing structure: `ai-parse-document-fmapi.ipynb`
 
-The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), and Outlook .msg files into the
+The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word .doc (best effort), and Outlook .msg files into the
 Databricks `ai_parse_document` 2.0 schema. It is deployed as one MLflow model,
 `<catalog>.<schema>.ai-parse-document-fmapi`, and one serving endpoint,
 `ai-parse-document-fmapi`, which each release updates in place (see
@@ -17,6 +17,7 @@ parser has its own page:
 
 - [PDF, PNG, and JPEG (raster parsers and vision pipeline)](raster.md)
 - [DOCX parser](docx.md)
+- [Legacy Word .doc parser (best effort)](doc.md)
 - [XLSX parser](xlsx.md)
 - [PPTX parser](pptx.md)
 - [Outlook .msg parser](msg.md)
@@ -103,6 +104,7 @@ DocumentParser            base: type metadata, select_page_ids(), parse(raw, pag
     ├── DocxParser        python-docx
     ├── XlsxParser        openpyxl
     └── PptxParser        python-pptx; pictures -> EmbeddedImageOcr
+DocParser                 olefile; legacy Word .doc, best effort (text, tables, headings)
 MsgParser                 olefile; attachments -> ParserRegistry -> their own parsers
 ```
 
@@ -112,6 +114,7 @@ MsgParser                 olefile; attachments -> ParserRegistry -> their own pa
 | `PngParser` | `image/png` | `.png` | `1.0.0` |
 | `JpegParser` | `image/jpeg` | `.jpg`, `.jpeg` | `1.0.0` |
 | `DocxParser` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | `.docx`; variants `.docm`, `.dotm` | `1.1.0` |
+| `DocParser` | `application/msword` | `.doc` (best effort) | `1.0.0` |
 | `XlsxParser` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx`; variants `.xlsm`, `.xltm` | `1.1.0` |
 | `PptxParser` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | `.pptx`; variants `.pptm`, `.ppsm`, `.potm` | `1.1.0` |
 | `MsgParser` | `application/vnd.ms-outlook` | `.msg` | `1.1.0` |
@@ -169,7 +172,7 @@ the file is called or labeled:
 | Content | Identified by | Formats |
 |---|---|---|
 | Office Open XML (ZIP) | The content type `[Content_Types].xml` declares for the main part (found through `_rels/.rels`) | `.docx`, `.docm`, `.dotm`, `.xlsx`, `.xlsm`, `.xltm`, `.pptx`, `.pptm`, `.ppsm`, `.potm` (supported); `.dotx`, `.xltx`, `.xlsb`, `.ppsx`, `.potx` |
-| OLE2 compound file | Names at the top of the file's directory (read with `olefile`) | Outlook `.msg` (`__properties_version1.0`; supported); legacy `.doc`, `.xls`, `.ppt`; password-protected Office files (`EncryptedPackage`); other OLE2 files |
+| OLE2 compound file | Names at the top of the file's directory (read with `olefile`) | Outlook `.msg` (`__properties_version1.0`) and legacy Word `.doc` (`WordDocument`) (supported); legacy `.xls`, `.ppt`; password-protected Office files (`EncryptedPackage`); other OLE2 files |
 | Signature bytes | First bytes | PDF, PNG, JPEG (supported); GIF, TIFF, WebP, BMP |
 | Other ZIP | No Office main part | ZIP archive |
 
@@ -195,9 +198,9 @@ not declared.
 | Not declared | unrecognized | `unrecognized_format` |
 
 Supported: `.pdf`, `.png`, `.jpg`/`.jpeg`, `.docx` (`.docm`, `.dotm`), `.xlsx` (`.xlsm`,
-`.xltm`), `.pptx` (`.pptm`, `.ppsm`, `.potm`), and `.msg`, each by its own MIME type.
+`.xltm`), `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc` (best effort), and `.msg`, each by its own MIME type.
 Non-macro templates and slide shows (`.dotx`, `.xltx`, `.ppsx`, `.potx`), binary
-`.xlsb`, legacy binary files, password-protected Office files, and other images are
+`.xlsb`, legacy `.xls` and `.ppt`, Word 6.0/95 files, password-protected Office files, and other images are
 recognized and rejected by name.
 
 ### Errors
@@ -376,6 +379,11 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
     rejected as `unsupported_format` in 1.0.0.
   - A `.pptm` (or other variant) sent with its base format's MIME type is parsed, not
     rejected.
+  - Legacy Word `.doc` (Word 97-2003), best effort: `DocParser` 1.0.0 reads the text,
+    simple tables, Heading 1-9, fields' results, and page breaks with `olefile`; no
+    new dependency. Footnotes, headers and footers, text boxes, and pictures are not
+    read. Word 6.0/95 and password-protected files are rejected by name. In 1.0.0,
+    `.doc` was rejected (and skipped as a .msg attachment).
   - XLSX array formulas (Ctrl+Shift+Enter) and data-table formulas saved without a
     cached result show as `#UNSUPPORTED`. In 1.0.0 they showed the openpyxl object's
     name.
@@ -402,19 +410,22 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   ZIP) gets its named error. Each macro-enabled format is built from the DOCX, XLSX,
   and PPTX samples (with a VBA project part, as Office saves it) and must be detected,
   accepted undeclared, as itself, and as its base type, give the same elements as the
-  base file, and parse as a .msg attachment.
+  base file, and parse as a .msg attachment. A `.doc` is built in memory
+  (`SampleFiles.doc`) and checked element by element, with the Word 95 and password
+  rejections.
 - **`tests/test_mock_data.py`** loads the schema, parser, and model cells from the
   notebook (MLflow and the Databricks SDK are stubbed; a stand-in FMAPI client answers
-  model calls). It runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/xlsx`,
+  model calls). It runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/doc`, `mock_data/xlsx`,
   `mock_data/pptx`, and `mock_data/msg` through `predict()` and checks: content
   detection, schema validity with no errors (other than skipped .msg attachments), sequential element IDs, page selection
   (`page_limit`, last `page_index`, past the end), that 2-page `page_start` batches
   combine to the whole-file result, raw mode, and text coverage. For PDFs, coverage
   means every page was rendered and went through OCR and layout; with the stand-in
   client it says nothing about OCR quality, which needs a real FMAPI endpoint.
-  `mock_data/` is git-ignored; supply your own files. The .msg samples, and the
-  macro-enabled `.docm`, `.xlsm`, `.pptm`, and `.ppsm` samples in the docx, xlsx, and
-  pptx folders, are Apache POI test files (`test-data`, Apache License 2.0).
+  `mock_data/` is git-ignored; supply your own files. The .msg and `.doc` samples
+  (`mock_data/doc`), and the macro-enabled `.docm`, `.xlsm`, `.pptm`, and `.ppsm`
+  samples in the docx, xlsx, and pptx folders, are Apache POI test files (`test-data`,
+  Apache License 2.0).
 - **Smoke test cells** call the deployed endpoint through REST (in-memory samples)
   and SQL `ai_query` (files in a volume).
 

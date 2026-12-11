@@ -10,9 +10,10 @@ contract, versioning), see the [parsing structure](README.md).
   `application/vnd.ms-word.template.macroenabled.12` (`.dotm`)
 - **Extensions:** `.docx`, `.docm`, `.dotm`
 - **Identified by:** `FormatDetector`: the package declares the Word document content
-  type, or a macro-enabled one, for its main part. The template `.dotx` and legacy
-  `.doc` are recognized and rejected with `unsupported_format` before this parser runs
-  (see [Formats and routing](README.md#formats-and-routing)).
+  type, or a macro-enabled one, for its main part. The template `.dotx` is recognized
+  and rejected with `unsupported_format` before this parser runs (see
+  [Formats and routing](README.md#formats-and-routing)). Legacy `.doc` files go to
+  [`DocParser`](doc.md).
 - **Macro-enabled files:** read like a `.docx`. `python-docx`'s `Document()` accepts
   only a `.docx` main part, so the parser opens the package itself and maps the
   `.docm` and `.dotm` main parts to python-docx's document part. The VBA project is
@@ -170,8 +171,8 @@ matching the raw OCR shape of the PDF and image parsers.
   inside a cell are dropped, because a cell's text includes only its own
   paragraphs. The mock-data coverage test does not catch this, because it counts
   source text the same way.
-- **Not supported:** legacy `.doc` and the `.dotx` template; each is rejected by name
-  with `unsupported_format`.
+- **Not supported:** the `.dotx` template, rejected by name with `unsupported_format`.
+  Legacy `.doc` is read by [`DocParser`](doc.md), best effort.
 
 All of these except the image text can be fixed in this parser without OCR.
 
