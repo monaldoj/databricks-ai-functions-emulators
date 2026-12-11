@@ -1,16 +1,24 @@
 # DOCX parser (`DocxParser`)
 
-`DocxParser` (version `1.0.0`) reads Word `.docx` files with `python-docx`
+`DocxParser` (version `1.1.0`) reads Word `.docx` files, and the macro-enabled `.docm` and `.dotm`, with `python-docx`
 (`>=1.1.0,<2.0.0`). It is text-based: it reads the document's XML, does not render
 pages, and makes no model calls. For the shared structure (routing, the `parse()`
 contract, versioning), see the [parsing structure](README.md).
 
 - **MIME type:** `application/vnd.openxmlformats-officedocument.wordprocessingml.document`
-- **Extensions:** `.docx`
+- **Variants:** `application/vnd.ms-word.document.macroenabled.12` (`.docm`),
+  `application/vnd.ms-word.template.macroenabled.12` (`.dotm`)
+- **Extensions:** `.docx`, `.docm`, `.dotm`
 - **Identified by:** `FormatDetector`: the package declares the Word document content
-  type for its main part. Macro-enabled `.docm`, templates (`.dotx`, `.dotm`), and
-  legacy `.doc` are recognized and rejected with `unsupported_format` before this
-  parser runs (see [Formats and routing](README.md#formats-and-routing)).
+  type, or a macro-enabled one, for its main part. The template `.dotx` is recognized
+  and rejected with `unsupported_format` before this parser runs (see
+  [Formats and routing](README.md#formats-and-routing)). Legacy `.doc` files go to
+  [`DocParser`](doc.md).
+- **Macro-enabled files:** read like a `.docx`. `python-docx`'s `Document()` accepts
+  only a `.docx` main part, so the parser opens the package itself and maps the
+  `.docm` and `.dotm` main parts to python-docx's document part. The VBA project is
+  never read or run (see
+  [Macro-enabled files](README.md#macro-enabled-files-are-read-their-macros-are-not)).
 
 ## How it works
 
@@ -163,8 +171,8 @@ matching the raw OCR shape of the PDF and image parsers.
   inside a cell are dropped, because a cell's text includes only its own
   paragraphs. The mock-data coverage test does not catch this, because it counts
   source text the same way.
-- **Not supported:** legacy `.doc`, macro-enabled `.docm`, and templates; each is
-  rejected by name with `unsupported_format`.
+- **Not supported:** the `.dotx` template, rejected by name with `unsupported_format`.
+  Legacy `.doc` is read by [`DocParser`](doc.md), best effort.
 
 All of these except the image text can be fixed in this parser without OCR.
 
@@ -201,3 +209,9 @@ Recommended path, in order:
    requirements. It would be an opt-in mode: convert DOCX to PDF with LibreOffice,
    then use `PdfParser`. The first step is confirming LibreOffice can run in
    a Model Serving container.
+
+## Verification
+
+On 25 real Word files and 3 macro-enabled `.docm` files (Apache POI test files) in
+`mock_data/docx`, `tests/test_mock_data.py` finds the visible body text within 90-110%,
+and requesting each file in 2-page ranges returns exactly the whole-file result.

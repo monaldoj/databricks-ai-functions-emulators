@@ -1,19 +1,25 @@
 # PPTX parser (`PptxParser`)
 
-`PptxParser` (version `1.0.0`) reads PowerPoint `.pptx` files with `python-pptx`
+`PptxParser` (version `1.1.0`) reads PowerPoint `.pptx` files, and the macro-enabled `.pptm`, `.ppsm`, and `.potm`, with `python-pptx`
 (`>=1.0,<2.0`). Slide text, tables, and charts are read from the presentation's XML.
 Pictures are OCR'd through the FMAPI vision pipeline (`EmbeddedImageOcr`), because
 decks often carry their content in screenshots. For the shared structure (routing,
 the `parse()` contract, limits, versioning), see the [parsing structure](README.md).
 
 - **MIME type:** `application/vnd.openxmlformats-officedocument.presentationml.presentation`
-- **Extensions:** `.pptx`
+- **Variants:** `application/vnd.ms-powerpoint.presentation.macroenabled.12` (`.pptm`),
+  `application/vnd.ms-powerpoint.slideshow.macroenabled.12` (`.ppsm`),
+  `application/vnd.ms-powerpoint.template.macroenabled.12` (`.potm`)
+- **Extensions:** `.pptx`, `.pptm`, `.ppsm`, `.potm`
 - **Identified by:** `FormatDetector`: the package declares the PowerPoint
-  presentation content type for its main part. Slide shows (`.ppsx`, `.ppsm`),
-  templates (`.potx`, `.potm`), macro-enabled presentations (`.pptm`), and legacy
-  `.ppt` share most of the format but are recognized and rejected with
+  presentation content type, or a macro-enabled one, for its main part. The slide show
+  `.ppsx`, the template `.potx`, and legacy `.ppt` are recognized and rejected with
   `unsupported_format` before this parser runs (see
   [Formats and routing](README.md#formats-and-routing)).
+- **Macro-enabled files:** read like a `.pptx`. `python-pptx`'s `Presentation()`
+  accepts only `.pptx` and `.pptm`, so the parser opens the package itself and maps the
+  `.ppsm` and `.potm` main parts to python-pptx's presentation part. The VBA project
+  is never read or run.
 
 Unlike Word, PowerPoint stores every shape's position and size, so a slide is
 exactly one page and bounding boxes are real.
@@ -218,8 +224,8 @@ become region captions.
 - **Not extracted:** comments, embedded objects (Excel, Word), audio
   and video, and placeholders that appear only on the layout or master, not on the
   slide itself (inherited footers and slide numbers).
-- **Not supported:** `.ppt`, `.pptm`, `.ppsx`, `.ppsm`, `.potx`, `.potm`; each is
-  rejected by name with `unsupported_format`.
+- **Not supported:** `.ppt`, `.ppsx`, `.potx`; each is rejected by name with
+  `unsupported_format`.
 
 ## Verification
 
@@ -227,6 +233,7 @@ On 28 real decks in `mock_data/pptx` (1 to 44 slides, up to 22 MB), every paragr
 on every slide, including table cells and grouped shapes, appears in the output; every
 bounding box is within its slide; and requesting each deck in 2-slide ranges returns
 exactly the whole-deck result. Parsing took 6 to 130 ms per deck without picture OCR.
-Every deck's speaker notes appear in the output. Picture OCR is tested with a stand-in
+Every deck's speaker notes appear in the output. The same checks pass on three `.pptm`
+decks and one `.ppsm` slide show (Apache POI test files). Picture OCR is tested with a stand-in
 FMAPI client (routing, deduplication, crop mapping, the cap, and the budget); its
 quality on real decks needs the deployed endpoint.

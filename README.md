@@ -34,9 +34,9 @@ that power them.
 
 ### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, and Outlook
 
-**Version 1.0.0.** Builds and deploys an MLflow pyfunc model
+**Version 1.1.0.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
-parses PDF, PNG, JPEG, DOCX, XLSX, PPTX, and Outlook `.msg` files into the
+parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), and Outlook `.msg` files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
 needed. Output is the 2.0 JSON string in a `response` column, validated against a strict
 Pydantic model (`extra="forbid"`), behind a **CPU** Model Serving endpoint: all inference
@@ -54,10 +54,12 @@ is remote FMAPI, so no GPU is needed.
   make no model calls; pictures on PPTX slides are OCR'd through the same vision
   pipeline as PDF pages.
 - **Dispatch by type.** Each file type is a parser class (`PdfParser`, `PngParser`,
-  `JpegParser`, `DocxParser`, `XlsxParser`, `PptxParser`, `MsgParser`) in a `ParserRegistry`. Every file's format is identified from its content;
+  `JpegParser`, `DocxParser`, `DocParser`, `XlsxParser`, `PptxParser`, `MsgParser`) in a `ParserRegistry`. Every file's format is identified from its content;
   the declared `mime_type`, when given, must be a supported type and agree with it.
-  Supported: `.pdf`, `.png`, `.jpg`, `.docx`, `.xlsx`, `.pptx`, `.msg`. Everything else that can be
-  recognized (macro-enabled files, templates, slide shows, legacy `.doc`/`.xls`/`.ppt`,
+  Supported: `.pdf`, `.png`, `.jpg`, `.docx` (`.docm`, `.dotm`), `.xlsx` (`.xlsm`, `.xltm`),
+  `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc`, `.msg`. Macro-enabled files are read like the base
+  format; their macros are never opened or run. Everything else that can be
+  recognized (non-macro templates and slide shows, legacy `.xls`/`.ppt`, Word 6.0/95,
   password-protected files, other images) is rejected by name. A failed row returns a
   schema-valid envelope with `row_error: <code>: <message>`, using stable codes
   (`unsupported_format`, `content_mismatch`, `unrecognized_format`, `limit_exceeded`,
@@ -67,6 +69,11 @@ is remote FMAPI, so no GPU is needed.
   stores no layout, so bounding boxes only keep reading order, and page numbers are
   estimated from the file's page breaks (files never laid out by Word often have none
   and come back as a single page).
+- **Legacy Word .doc** (`olefile`, best effort): the text, simple tables, Heading 1-9,
+  fields' results, and page breaks, read from the Word 97-2003 binary format directly.
+  Footnotes, headers and footers, text boxes, and pictures are not read; Word 6.0/95
+  and password-protected files are rejected by name. See
+  [docs/parsers/doc.md](docs/parsers/doc.md).
 - **XLSX** (`openpyxl`): one page per worksheet;
   sheet titles, table titles, notes, key/value blocks, and tables become elements, with
   tables as HTML. Merged headers are expanded ("Q1 FY26 | Plan"), formulas use cached
@@ -80,18 +87,19 @@ is remote FMAPI, so no GPU is needed.
   is. Speaker notes are included as a marked text element. SmartArt is not extracted.
 - **Outlook .msg** (`olefile`, `compressed-rtf`): page 0 is the message (subject,
   From/To/Cc/Date, body paragraphs from the plain-text, HTML, or RTF body). Supported
-  attachments (PDF, images, DOCX, XLSX, PPTX, nested .msg) are parsed by their own
+  attachments (PDF, images, DOCX, XLSX, PPTX and their macro-enabled versions, `.doc`, nested .msg) are parsed by their own
   parsers and follow as pages, each starting with an `Attachment: <name>` header;
   others are listed in `error_status` as `attachment_skipped`.
 - **Versioning.** `EMULATOR_VERSION` (and each parser's `version`, in
   `REGISTRY.versions`) is stamped on the MLflow run, `log_model` metadata, a
   `versions.json` artifact, the registered model version (description and tag), and the
   serving endpoint (tag). The serving logs carry it on a startup line, one line per row
-  (`parsed emulator=1.0.0 file=... parser=PdfParser/1.0.0 pages=... total_pages=... truncated=... page_errors=... ms=...`),
+  (`parsed emulator=1.1.0 file=... parser=PdfParser/1.0.0 pages=... total_pages=... truncated=... page_errors=... ms=...`),
   and every row failure. The response keeps the strict 2.0 schema, so
   `metadata.version` is always `"2.0"`. The notebook shows its version at the top, and
   each release updates the same model and endpoint in place; the smoke-test cell
   prints the endpoint's `emulator_version` next to the notebook's and flags a mismatch.
+  Changes by version: [docs/parsers/README.md](docs/parsers/README.md#changes-by-version).
 - **Large files.** A whole file is parsed in one request: up to 1024 pages, sheets, or
   slides per row by default, and up to `MAX_OCR_PAGES` (1024) PDF pages. A PDF that
   doesn't finish within the time budget returns the pages done and names the rest in
@@ -102,12 +110,12 @@ is remote FMAPI, so no GPU is needed.
   and smoke tests via `requests` and SQL `ai_query`.
 
 Parser documentation: [docs/parsers/](docs/parsers/README.md) covers the overall parsing
-structure and its design decisions, with a page per parser ([PDF and images](docs/parsers/raster.md), [DOCX](docs/parsers/docx.md),
+structure and its design decisions, with a page per parser ([PDF and images](docs/parsers/raster.md), [DOCX](docs/parsers/docx.md), [.doc](docs/parsers/doc.md),
 [XLSX](docs/parsers/xlsx.md), [PPTX](docs/parsers/pptx.md), [Outlook .msg](docs/parsers/msg.md)) for its
 implementation, decisions, and known limits.
 
 Local tests: `tests/test_mock_data.py` loads the notebook's parser and model
-cells and runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/xlsx`,
+cells and runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/doc`, `mock_data/xlsx`,
 `mock_data/pptx`, and `mock_data/msg` through `predict()` (model calls go to a stand-in
 FMAPI client), checking schema validity, page selection, raw mode, and text coverage.
 For PDFs and PPTX pictures this tests rendering and the OCR and layout code paths, not

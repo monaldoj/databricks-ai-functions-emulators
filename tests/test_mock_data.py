@@ -1,5 +1,6 @@
 """Run ai-parse-document-fmapi.ipynb over the mock files in mock_data/pdf, mock_data/docx,
-mock_data/xlsx, mock_data/pptx, and mock_data/msg. Model calls (PDF pages, PPTX pictures, and
+mock_data/doc, mock_data/xlsx, mock_data/pptx, and mock_data/msg (each Office folder also holds the
+macro-enabled versions: .docm in docx, .xlsm in xlsx, .pptm and .ppsm in pptx). Model calls (PDF pages, PPTX pictures, and
 PDF and image attachments in .msg files) go to a stand-in Foundation Model API client that
 returns two fixed OCR lines per image, so the tests check routing, rendering, structure, and
 text coverage, not OCR quality (that needs a real FMAPI endpoint).
@@ -7,13 +8,14 @@ text coverage, not OCR quality (that needs a real FMAPI endpoint).
 Loads the schema, parser, and model cells straight from the notebook (mlflow
 and the Databricks SDK are stubbed), then for each file checks that:
 
-- the type is detected from content and accepted when declared,
+- the type is detected from content and accepted when declared (its own MIME type),
 - the full predict() path returns a schema-valid ai_parse_document 2.0 envelope
   with no errors,
 - page_limit / page_index select the right pages (sheets for XLSX),
 - requesting the file in page_start batches returns exactly the whole-file result,
 - reformat=False returns the raw pages shape,
-- extracted text covers the source: DOCX within 90-110% of visible body text;
+- extracted text covers the source: DOCX within 90-110% of visible body text; .doc
+  contains every word of the main story (read from the piece table by the test itself);
   XLSX contains every text cell; PPTX contains every paragraph on every slide and the
   speaker notes; .msg contains the subject and every paragraph of the plain-text body; every
   PDF page is rendered and goes through OCR and layout (it has elements).
@@ -23,7 +25,7 @@ Usage (from the repo root):
     uv run --no-project --with "python-docx>=1.1.0,<2.0.0" --with "openpyxl>=3.1,<4.0" \
         --with defusedxml --with "python-pptx>=1.0,<2.0" --with "pydantic==2.10.6" --with pandas \
         --with olefile --with compressed-rtf --with pypdfium2 --with "openai>=1.37.0,<2.0.0" \
-        python tests/test_mock_data.py [pdf|docx|xlsx|pptx|msg ...]
+        python tests/test_mock_data.py [pdf|docx|doc|xlsx|pptx|msg ...]
 """
 import base64
 import collections
@@ -40,7 +42,19 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 NOTEBOOK = REPO / "ai-parse-document-fmapi.ipynb"
-KINDS = sys.argv[1:] or ["pdf", "docx", "xlsx", "pptx", "msg"]
+KINDS = sys.argv[1:] or ["pdf", "docx", "doc", "xlsx", "pptx", "msg"]
+# Extensions per folder: the base format and its macro-enabled versions.
+EXTENSIONS = {"pdf": (".pdf",), "docx": (".docx", ".docm", ".dotm"), "doc": (".doc",), "xlsx": (".xlsx", ".xlsm", ".xltm"),
+              "pptx": (".pptx", ".pptm", ".ppsm", ".potm"), "msg": (".msg",)}
+# Macro-enabled main-part content types -> the base type, so python-docx and python-pptx
+# (which accept only some of them) can read the source text for the coverage checks.
+BASE_CONTENT_TYPES = {
+    b"application/vnd.ms-word.document.macroEnabled.main+xml": b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    b"application/vnd.ms-word.template.macroEnabledTemplate.main+xml": b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    b"application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml": b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    b"application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml": b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    b"application/vnd.ms-powerpoint.template.macroEnabled.main+xml": b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+}
 LARGE = 10_000  # page_limit that covers every page or sheet
 BATCH = 2       # pages per request in the batching check
 
@@ -69,7 +83,7 @@ def load_notebook():
     cells = ["".join(c["source"]) for c in json.loads(NOTEBOOK.read_text())["cells"]]
     wanted = ("import base64", "# Exact ai_parse_document schema", "# Core: request errors",
               "# Vision pipeline (docs/parsers/raster.md)", "# Raster parsers (docs/parsers/raster.md)",
-              "# DOCX parser (docs/parsers/docx.md)", "# XLSX parser and its toolkit",
+              "# DOCX parser (docs/parsers/docx.md)", "# Legacy Word .doc parser", "# XLSX parser and its toolkit",
               "# PPTX parser (docs/parsers/pptx.md)", "# Outlook .msg parser", "# Registry and requests",
               "class AiParseDocumentModel")
     ns = {"__name__": "__main__", "CATALOG": "test", "SCHEMA": "test"}
@@ -97,10 +111,24 @@ def plain_text(element):
     return content
 
 
+def as_base(raw):
+    """The package with a macro-enabled main part declared as the base format's."""
+    import zipfile
+    zin, out = zipfile.ZipFile(io.BytesIO(raw)), io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "[Content_Types].xml":
+                for macro, base in BASE_CONTENT_TYPES.items():
+                    data = data.replace(macro, base)
+            zout.writestr(item, data)
+    return out.getvalue()
+
+
 # ---------------------------------------------------------------- DOCX coverage
 def docx_source_chars(raw):
     import docx
-    document = docx.Document(io.BytesIO(raw))
+    document = docx.Document(io.BytesIO(as_base(raw)))
     total = sum(len(p.text.strip()) for p in document.paragraphs)
     for table in document.tables:
         seen = set()  # hold the lxml elements: id() of transient proxies gets reused
@@ -123,6 +151,57 @@ def docx_coverage(raw, elements):
 
 def docx_pages(raw):
     return None  # page count comes from the parser itself
+
+
+# ---------------------------------------------------------------- .doc coverage
+def doc_words(raw):
+    """Words of the main story, read here from the piece table on its own (MS-DOC 2.4.1),
+    with field codes and control characters removed."""
+    import struct
+    import olefile
+    ole = olefile.OleFileIO(io.BytesIO(raw))
+    word = ole.openstream("WordDocument").read()
+    table = ole.openstream("1Table" if struct.unpack_from("<H", word, 10)[0] & 0x0200 else "0Table").read()
+    csw = struct.unpack_from("<H", word, 32)[0]
+    cslw = struct.unpack_from("<H", word, 34 + 2 * csw)[0]
+    ccp = struct.unpack_from("<i", word, 34 + 2 * csw + 2 + 12)[0]
+    fc_clx, lcb_clx = struct.unpack_from("<II", word, 34 + 2 * csw + 2 + 4 * cslw + 2 + 33 * 8)
+    clx = table[fc_clx:fc_clx + lcb_clx]
+    i = 0
+    while clx[i] == 1:
+        i += 3 + struct.unpack_from("<h", clx, i + 1)[0]
+    plc = clx[i + 5:i + 5 + struct.unpack_from("<I", clx, i + 1)[0]]
+    n = (len(plc) - 4) // 12
+    text = ""
+    for k in range(n):
+        cp0, cp1 = struct.unpack_from("<II", plc, 4 * k)
+        fc = struct.unpack_from("<I", plc, 4 * (n + 1) + 8 * k + 2)[0]
+        if cp0 >= ccp:
+            break
+        count = min(cp1, ccp) - cp0
+        if fc & 0x40000000:
+            start = (fc & 0x3FFFFFFF) // 2
+            text += word[start:start + count].decode("cp1252", errors="replace")
+        else:
+            text += word[fc:fc + 2 * count].decode("utf-16-le", errors="replace")
+    while True:  # innermost fields first: keep the result, drop the code
+        reduced = re.sub(r"\x13[^\x13\x15]*?(?:\x14([^\x13\x15]*))?\x15", lambda m: m.group(1) or "", text)
+        if reduced == text:
+            break
+        text = reduced
+    # Anchors for pictures, notes, and comments sit inside words: drop them. Paragraph,
+    # cell, line, and page marks separate words.
+    text = re.sub(r"[\x00-\x06\x08]", "", text.replace("\x1e", "-").replace("\x1f", ""))
+    text = re.sub(r"[\x07\x0a-\x1d]", " ", text)
+    return norm(text).split()
+
+
+def doc_coverage(raw, elements):
+    words = doc_words(raw)
+    output = set(norm(" ".join(plain_text(e).replace("\n", " ") for e in elements)).split())
+    missing = [w for w in words if w not in output]
+    assert not missing, f"{len(missing)} of {len(words)} words missing, e.g. {missing[:5]}"
+    return 1 - len(missing) / len(words) if words else 1.0
 
 
 # ---------------------------------------------------------------- XLSX coverage
@@ -178,7 +257,7 @@ def pptx_paragraphs(raw):
 def pptx_notes(raw):
     import pptx
     out = []
-    for slide in pptx.Presentation(io.BytesIO(raw)).slides:
+    for slide in pptx.Presentation(io.BytesIO(as_base(raw))).slides:
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
             text = norm(slide.notes_slide.notes_text_frame.text.replace("\v", " "))
             if text:
@@ -196,7 +275,7 @@ def pptx_coverage(raw, elements):
 
 def pptx_pages(raw):
     import pptx
-    return len(pptx.Presentation(io.BytesIO(raw)).slides)
+    return len(pptx.Presentation(io.BytesIO(as_base(raw))).slides)
 
 
 # ---------------------------------------------------------------- PDF coverage
@@ -295,6 +374,7 @@ def main():
     kinds = {
         "pdf": (ns["PdfParser"], pdf_coverage, pdf_pages),
         "docx": (ns["DocxParser"], docx_coverage, docx_pages),
+        "doc": (ns["DocParser"], doc_coverage, lambda raw: None),
         "xlsx": (ns["XlsxParser"], xlsx_coverage, xlsx_pages),
         "pptx": (ns["PptxParser"], pptx_coverage, pptx_pages),
         "msg": (ns["MsgParser"], msg_coverage, lambda raw: None),
@@ -303,20 +383,22 @@ def main():
     failures, rows, total = [], [], 0
     for kind in KINDS:
         parser_cls, coverage_check, expected_pages = kinds[kind]
-        files = sorted((REPO / "mock_data" / kind).glob(f"*.{kind}"))
-        assert files, f"no .{kind} files in mock_data/{kind}"
+        files = sorted(p for p in (REPO / "mock_data" / kind).iterdir() if p.suffix.lower() in EXTENSIONS[kind])
+        assert files, f"no {EXTENSIONS[kind]} files in mock_data/{kind}"
         total += len(files)
 
         def predict(raw, **overrides):
-            row = {"file_b64": base64.b64encode(raw).decode(), "mime_type": parser_cls.mime_type,
-                   "file_name": f"x.{kind}", "page_limit": 4, "page_index": -1, "reformat": True}
+            row = {"file_b64": base64.b64encode(raw).decode(), "mime_type": mime_type,
+                   "file_name": f"x{path.suffix.lower()}", "page_limit": 4, "page_index": -1, "reformat": True}
             row.update(overrides)
             return model.predict(None, pd.DataFrame([row]))["response"][0]
 
         for path in files:
             raw = path.read_bytes()
             try:
-                assert ns["REGISTRY"].resolve(raw, None).mime_type == parser_cls.mime_type, f"not detected as {kind}"
+                mime_type = ns["REGISTRY"].guess_mime_type(path.name)  # .pptm -> its own MIME type
+                assert ns["FormatDetector"]().identify(raw) == mime_type, f"not detected as {path.suffix}"
+                assert type(ns["REGISTRY"].resolve(raw, None)) is parser_cls, f"not routed to {parser_cls.__name__}"
                 start = time.perf_counter()
                 envelope = Envelope.model_validate_json(predict(raw, page_limit=LARGE))
                 elapsed = time.perf_counter() - start
@@ -358,7 +440,7 @@ def main():
 
                 coverage = coverage_check(raw, elements)
                 rows.append({
-                    "file": f"{kind}/{path.name[:44]}", "kb": len(raw) // 1024, "pages": total_pages,
+                    "file": f"{kind}/{path.name[:44]}", "ext": path.suffix.lower(), "kb": len(raw) // 1024, "pages": total_pages,
                     "elements": len(elements), "ms": round(elapsed * 1000), "coverage": round(coverage, 2),
                     "types": dict(collections.Counter(e.type for e in elements)),
                 })
@@ -369,7 +451,8 @@ def main():
         types_str = ", ".join(f"{k}={v}" for k, v in sorted(r["types"].items()))
         print(f"{r['file']:<50} {r['kb']:>5}K p={r['pages']:<3} el={r['elements']:<4} "
               f"{r['ms']:>5}ms cov={r['coverage']:<4} {types_str}")
-    print(f"\n{len(rows)}/{total} files passed")
+    by_ext = collections.Counter(r["ext"] for r in rows)
+    print(f"\n{len(rows)}/{total} files passed ({', '.join(f'{k} {v}' for k, v in sorted(by_ext.items()))})")
     for name, error in failures:
         print(f"FAIL {name}: {error}")
     sys.exit(1 if failures else 0)

@@ -1,6 +1,6 @@
 # Parsing structure: `ai-parse-document-fmapi.ipynb`
 
-The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX, and Outlook .msg files into the
+The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word .doc (best effort), and Outlook .msg files into the
 Databricks `ai_parse_document` 2.0 schema. It is deployed as one MLflow model,
 `<catalog>.<schema>.ai-parse-document-fmapi`, and one serving endpoint,
 `ai-parse-document-fmapi`, which each release updates in place (see
@@ -17,12 +17,14 @@ parser has its own page:
 
 - [PDF, PNG, and JPEG (raster parsers and vision pipeline)](raster.md)
 - [DOCX parser](docx.md)
+- [Legacy Word .doc parser (best effort)](doc.md)
 - [XLSX parser](xlsx.md)
 - [PPTX parser](pptx.md)
 - [Outlook .msg parser](msg.md)
 
-Version 1.0.0 builds on this notebook's PDF and image emulator at upstream commit
-`0111e6b`, whose vision pipeline it keeps. The input columns and output schema are the
+Version 1.0.0 built on this notebook's PDF and image emulator at upstream commit
+`0111e6b`, whose vision pipeline it keeps; later versions are listed in
+[Changes by version](#changes-by-version). The input columns and output schema are the
 same; what changed for PDF and images is listed in the
 [raster page](raster.md#changes-from-the-upstream-notebook-at-0111e6b).
 
@@ -102,6 +104,7 @@ DocumentParser            base: type metadata, select_page_ids(), parse(raw, pag
     ├── DocxParser        python-docx
     ├── XlsxParser        openpyxl
     └── PptxParser        python-pptx; pictures -> EmbeddedImageOcr
+DocParser                 olefile; legacy Word .doc, best effort (text, tables, headings)
 MsgParser                 olefile; attachments -> ParserRegistry -> their own parsers
 ```
 
@@ -110,17 +113,23 @@ MsgParser                 olefile; attachments -> ParserRegistry -> their own pa
 | `PdfParser` | `application/pdf` | `.pdf` | `1.0.0` |
 | `PngParser` | `image/png` | `.png` | `1.0.0` |
 | `JpegParser` | `image/jpeg` | `.jpg`, `.jpeg` | `1.0.0` |
-| `DocxParser` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | `.docx` | `1.0.0` |
-| `XlsxParser` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx` | `1.0.0` |
-| `PptxParser` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | `.pptx` | `1.0.0` |
-| `MsgParser` | `application/vnd.ms-outlook` | `.msg` | `1.0.0` |
+| `DocxParser` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | `.docx`; variants `.docm`, `.dotm` | `1.1.0` |
+| `DocParser` | `application/msword` | `.doc` (best effort) | `1.0.0` |
+| `XlsxParser` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx`; variants `.xlsm`, `.xltm` | `1.1.0` |
+| `PptxParser` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | `.pptx`; variants `.pptm`, `.ppsm`, `.potm` | `1.1.0` |
+| `MsgParser` | `application/vnd.ms-outlook` | `.msg` | `1.1.0` |
+
+Variants are the macro-enabled formats (`DocumentParser.variants`, by their own MIME
+types, such as `application/vnd.ms-powerpoint.presentation.macroenabled.12` for
+`.pptm`). Each is a supported format: detected, accepted when declared, and listed in
+error messages like the main one.
 
 What a page is: a PDF page (the image is page 0), an estimated page for DOCX, a
 worksheet for XLSX, a slide for PPTX. For .msg, page 0 is the message, and each
 attachment's own pages follow it.
 
 Each parser class holds its type's details (`mime_type`, `extensions`, `aliases`,
-`version`) and its parse logic. Whether a file is that type is decided by
+`variants`, `version`) and its parse logic. Whether a file is that type is decided by
 `FormatDetector`, not by the parser. `ParserRegistry.versions` maps each MIME type to
 `"<Class>/<version>"`.
 
@@ -162,8 +171,8 @@ the file is called or labeled:
 
 | Content | Identified by | Formats |
 |---|---|---|
-| Office Open XML (ZIP) | The content type `[Content_Types].xml` declares for the main part (found through `_rels/.rels`) | `.docx`, `.xlsx`, `.pptx` (supported); `.docm`, `.dotx`, `.dotm`, `.xlsm`, `.xltx`, `.xltm`, `.xlsb`, `.pptm`, `.ppsx`, `.ppsm`, `.potx`, `.potm` |
-| OLE2 compound file | Names at the top of the file's directory (read with `olefile`) | Outlook `.msg` (`__properties_version1.0`; supported); legacy `.doc`, `.xls`, `.ppt`; password-protected Office files (`EncryptedPackage`); other OLE2 files |
+| Office Open XML (ZIP) | The content type `[Content_Types].xml` declares for the main part (found through `_rels/.rels`) | `.docx`, `.docm`, `.dotm`, `.xlsx`, `.xlsm`, `.xltm`, `.pptx`, `.pptm`, `.ppsm`, `.potm` (supported); `.dotx`, `.xltx`, `.xlsb`, `.ppsx`, `.potx` |
+| OLE2 compound file | Names at the top of the file's directory (read with `olefile`) | Outlook `.msg` (`__properties_version1.0`) and legacy Word `.doc` (`WordDocument`) (supported); legacy `.xls`, `.ppt`; password-protected Office files (`EncryptedPackage`); other OLE2 files |
 | Signature bytes | First bytes | PDF, PNG, JPEG (supported); GIF, TIFF, WebP, BMP |
 | Other ZIP | No Office main part | ZIP archive |
 
@@ -181,16 +190,18 @@ not declared.
 | Declared `mime_type` | Content | Result |
 |---|---|---|
 | Not supported (in the list or not) | anything | `unsupported_format`, naming the declared type |
-| Supported | the same format | the parser |
-| Supported | a known unsupported format (`.pptm` sent as `.pptx`) | `unsupported_format`, naming the content's format |
+| Supported | the same format, or another format of the same parser (`.pptm` sent as `.pptx`) | the parser |
+| Supported | a known unsupported format (`.ppsx` sent as `.pptx`) | `unsupported_format`, naming the content's format |
 | Supported | another supported format, or unrecognized | `content_mismatch` |
 | Not declared | a supported format | the parser |
 | Not declared | a known unsupported format | `unsupported_format` |
 | Not declared | unrecognized | `unrecognized_format` |
 
-Supported: `.pdf`, `.png`, `.jpg`/`.jpeg`, `.docx`, `.xlsx`, `.pptx`, and `.msg`, each by its
-own MIME type. Macro-enabled files, templates, slide shows, legacy binary files,
-password-protected Office files, and other images are recognized and rejected by name.
+Supported: `.pdf`, `.png`, `.jpg`/`.jpeg`, `.docx` (`.docm`, `.dotm`), `.xlsx` (`.xlsm`,
+`.xltm`), `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc` (best effort), and `.msg`, each by its own MIME type.
+Non-macro templates and slide shows (`.dotx`, `.xltx`, `.ppsx`, `.potx`), binary
+`.xlsb`, legacy `.xls` and `.ppt`, Word 6.0/95 files, password-protected Office files, and other images are
+recognized and rejected by name.
 
 ### Errors
 
@@ -241,7 +252,7 @@ no pages. A non-integer page column is an `invalid_request`.
 1. Add its formats to `FormatDetector.FORMATS` (and `OOXML_MAIN_CONTENT_TYPES` for an
    Office Open XML format) if they aren't there yet.
 2. Subclass `DocumentParser`, or `OoxmlParser` for an Office Open XML format. Set
-   `mime_type`, `extensions`, and `version`, and take any toolkit it needs as
+   `mime_type`, `extensions`, and `version` (and `variants` for other formats it reads), and take any toolkit it needs as
    constructor arguments with defaults.
 3. Implement `parse()` to the contract above: call `check_package()` (or your own
    size checks) first, select pages with `self.select_page_ids()`, and return the
@@ -355,9 +366,39 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   every failure:
 
   ```
-  parsed emulator=1.0.0 file=report.xlsx parser=XlsxParser/1.0.0 bytes=5700 reformat=True pages=1 total_pages=2 range=0-0 truncated=True elements=6 page_errors=0 ms=2
-  row failed emulator=1.0.0 file=a.gif error=unsupported_format: GIF image (.gif, image/gif) is not supported; convert it to PNG or JPEG. ...
+  parsed emulator=1.1.0 file=report.xlsx parser=XlsxParser/1.1.0 bytes=5700 reformat=True pages=1 total_pages=2 range=0-0 truncated=True elements=6 page_errors=0 ms=2
+  row failed emulator=1.1.0 file=a.gif error=unsupported_format: GIF image (.gif, image/gif) is not supported; convert it to PNG or JPEG. ...
   ```
+
+## Changes by version
+
+- **1.1.0**
+  - Macro-enabled Office files: `.docm`, `.dotm` (`DocxParser` 1.1.0), `.xlsm`, `.xltm`
+    (`XlsxParser` 1.1.0), `.pptm`, `.ppsm`, `.potm` (`PptxParser` 1.1.0), on their own
+    and as .msg attachments (`MsgParser` 1.1.0). Macros are never run. They were
+    rejected as `unsupported_format` in 1.0.0.
+  - A `.pptm` (or other variant) sent with its base format's MIME type is parsed, not
+    rejected.
+  - Legacy Word `.doc` (Word 97-2003), best effort: `DocParser` 1.0.0 reads the text,
+    simple tables, Heading 1-9, fields' results, and page breaks with `olefile`; no
+    new dependency. Footnotes, headers and footers, text boxes, and pictures are not
+    read. Word 6.0/95 and password-protected files are rejected by name. In 1.0.0,
+    `.doc` was rejected (and skipped as a .msg attachment).
+  - XLSX array formulas (Ctrl+Shift+Enter) and data-table formulas saved without a
+    cached result show as `#UNSUPPORTED`. In 1.0.0 they showed the openpyxl object's
+    name.
+  - XLSX formulas without cached results (files written by scripts or exports): adds
+    SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP, HLOOKUP, INDEX,
+    MATCH, IFNA, CEILING, FLOOR; defined names; whole-column references; empty
+    arguments; `&` inside function arguments; error literals; and Excel's text
+    comparisons (without case; blank equals "" and 0). A formula that depends on an
+    unsupported one is now `#UNSUPPORTED` instead of `#VALUE!`, and text that starts
+    with "=" is shown as text. On the mock workbooks with cached results ignored, 96%
+    of formula cells are evaluated (79% in 1.0.0), all matching Excel. Workbooks
+    saved by Excel use their cached results, as before.
+  - Output for `.docx`, `.xlsx`, `.pptx`, PDF, and image files is otherwise unchanged
+    (the 85 Office mock files give identical elements in 1.0.0 and 1.1.0).
+- **1.0.0**: first release (PDF, PNG, JPEG, DOCX, XLSX, PPTX, .msg).
 
 ## Testing
 
@@ -374,19 +415,26 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   XLSX, and nested .msg attachments as pages, skipped attachments, page ranges across
   attachments, and the depth and OCR limits. It also checks each parser's output, page
   ranges, each input limit (with injected `Limits`), and that every unsupported or
-  mislabeled format (macro-enabled, template, slide show, legacy, password-protected,
-  PDF, PNG, plain ZIP) gets its named error.
+  mislabeled format (template, slide show, legacy, password-protected, PDF, PNG, plain
+  ZIP) gets its named error. Each macro-enabled format is built from the DOCX, XLSX,
+  and PPTX samples (with a VBA project part, as Office saves it) and must be detected,
+  accepted undeclared, as itself, and as its base type, give the same elements as the
+  base file, and parse as a .msg attachment. A `.doc` is built in memory
+  (`SampleFiles.doc`) and checked element by element, with the Word 95 and password
+  rejections.
 - **`tests/test_mock_data.py`** loads the schema, parser, and model cells from the
   notebook (MLflow and the Databricks SDK are stubbed; a stand-in FMAPI client answers
-  model calls). It runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/xlsx`,
+  model calls). It runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/doc`, `mock_data/xlsx`,
   `mock_data/pptx`, and `mock_data/msg` through `predict()` and checks: content
   detection, schema validity with no errors (other than skipped .msg attachments), sequential element IDs, page selection
   (`page_limit`, last `page_index`, past the end), that 2-page `page_start` batches
   combine to the whole-file result, raw mode, and text coverage. For PDFs, coverage
   means every page was rendered and went through OCR and layout; with the stand-in
   client it says nothing about OCR quality, which needs a real FMAPI endpoint.
-  `mock_data/` is git-ignored; supply your own files. The .msg samples used so far are
-  the Apache POI test files (`test-data/hsmf`, Apache License 2.0).
+  `mock_data/` is git-ignored; supply your own files. The .msg and `.doc` samples
+  (`mock_data/doc`), and the macro-enabled `.docm`, `.xlsm`, `.pptm`, and `.ppsm`
+  samples in the docx, xlsx, and pptx folders, are Apache POI test files (`test-data`,
+  Apache License 2.0).
 - **Smoke test cells** call the deployed endpoint through REST (in-memory samples)
   and SQL `ai_query` (files in a volume).
 
@@ -490,13 +538,13 @@ Every file's format is identified from its bytes (`FormatDetector`), and the dec
 
 - **Why:** a file name or label can be wrong, and a parser library given the wrong
   format fails with an error that doesn't say why. Identifying the real format means
-  every rejection names it: "macro-enabled PowerPoint presentation (.pptm)", not
+  every rejection names it: "PowerPoint slide show (.ppsx)", not
   "not a PowerPoint file" from inside `python-pptx`. Detection also keeps callers
   working that send no type or a generic one.
 - **Detail:** `.pptx`, `.pptm`, `.ppsx`, and `.potx` have the same parts; they differ
   only in the content type the package declares for its main part, so that is what is
-  read. Checking for the main part alone let `.pptm` and `.xlsm` through as
-  supported files.
+  read. Checking for the main part alone would treat a slide show or template as
+  a `.pptx`.
 
 ### Unsupported formats are recognized, not just refused
 
@@ -505,9 +553,26 @@ password-protected, PDF, images), with a hint for each.
 
 - **Why:** "save it as .pptx" or "convert it to PNG or JPEG" turns a failed row into a
   fix instead of an investigation.
-- **Macro-enabled files:** rejected. `python-pptx` and `openpyxl` can read `.pptm`
-  and `.xlsm` (macros are never run), but they aren't in the supported list. Adding
-  them means adding their MIME types to a parser and testing them.
+
+### Macro-enabled files are read; their macros are not
+
+`.docm`, `.dotm`, `.xlsm`, `.xltm`, `.pptm`, `.ppsm`, and `.potm` are parsed by the
+parser for their base format (`variants`).
+
+- **Why:** they have the same parts as `.docx`, `.xlsx`, and `.pptx`, plus a VBA
+  project (`vbaProject.bin`). The content is what callers want, and asking them to
+  re-save files from a source system isn't practical.
+- **Macros:** the VBA project is never opened, decoded, or run. `openpyxl` drops it
+  (`keep_vba` is off); `python-docx` and `python-pptx` load it as an opaque part and
+  nothing reads it. No library used here can run VBA.
+- **Detail:** `python-docx` accepts only a `.docx` main part, and `python-pptx` only
+  `.pptx` and `.pptm`, so `DocxParser` and `PptxParser` open the package directly
+  and map the other macro-enabled main parts to the library's document or
+  presentation part class. Output for the same content is identical to the base
+  format's (the local check compares them).
+- **Not included:** non-macro templates and slide shows (`.dotx`, `.xltx`, `.ppsx`,
+  `.potx`) and binary `.xlsb` are still rejected with a hint. The first four could be
+  added the same way.
 
 ### Strict 2.0 output; versions outside the response
 
