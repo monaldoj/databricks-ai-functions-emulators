@@ -1,6 +1,6 @@
 # Outlook .msg parser (`MsgParser`)
 
-`MsgParser` (version `1.0.0`) parses Outlook `.msg` files: emails, and other Outlook
+`MsgParser` (version `1.1.0`) parses Outlook `.msg` files: emails, and other Outlook
 items saved as .msg (meetings, tasks, contacts, notes). The message itself is read
 with `olefile` (BSD) and RTF bodies are decompressed with `compressed-rtf` (MIT). Each
 attachment is handed to the parser for its format, and its pages follow the message.
@@ -23,7 +23,7 @@ bytes -> olefile.OleFileIO
  ├─ plan                     the message, then its attachments, recursively, as parts with page counts:
  │   ├─ nested .msg          its own message part and attachments (up to MAX_MSG_DEPTH deep)
  │   ├─ PDF, PNG, JPEG       page count only (pypdfium2), parsed later for the selected pages
- │   ├─ DOCX, XLSX, PPTX     parsed whole (fast), selected pages taken from the result
+ │   ├─ DOCX, XLSX, PPTX     (and macro-enabled versions) parsed whole (fast), selected pages taken from the result
  │   └─ anything else        attachment_skipped: <name>: <reason>
  ├─ select_page_ids          over the whole message: page 0, then each part's pages in order
  └─ per part with selected pages: its elements, page ids shifted to the message's numbering
@@ -63,7 +63,7 @@ Attachments are read in their stored order. Each one is:
 | Attachment | Result |
 |---|---|
 | Embedded message (attach method 5) | Its own message page and attachments, recursively |
-| PDF, PNG, JPEG, DOCX, XLSX, PPTX | Parsed by that parser (identified from content, not the name or MIME tag); its pages follow |
+| PDF, PNG, JPEG, DOCX, XLSX, PPTX, and their macro-enabled versions (`.docm`, `.xlsm`, `.pptm`, ...) | Parsed by that parser (identified from content, not the name or MIME tag); its pages follow |
 | Image under 5,000 bytes or 100 px (`ImageFilter`) | `attachment_skipped: <name>: small image (logo or icon)` |
 | Any other format | `attachment_skipped: <name>: <code>: <reason>`, for example `unsupported_format: legacy Word document (.doc, ...)` |
 | S/MIME parts (`multipart/signed`, `application/pkcs7-mime`, signatures) | `attachment_skipped`: signed content (the message body is the readable copy) or encrypted content |

@@ -1,16 +1,20 @@
 # XLSX parser (`XlsxParser`)
 
-`XlsxParser` (version `1.0.0`) reads Excel `.xlsx` workbooks with
+`XlsxParser` (version `1.1.0`) reads Excel `.xlsx` workbooks, and the macro-enabled `.xlsm` and `.xltm`, with
 `openpyxl` (`>=3.1,<4.0`; `defusedxml` is installed so openpyxl blocks XML entity
 attacks). It makes no model calls. For the shared structure (routing, the `parse()`
 contract, versioning), see the [parsing structure](README.md).
 
 - **MIME type:** `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-- **Extensions:** `.xlsx`
+- **Variants:** `application/vnd.ms-excel.sheet.macroenabled.12` (`.xlsm`),
+  `application/vnd.ms-excel.template.macroenabled.12` (`.xltm`)
+- **Extensions:** `.xlsx`, `.xlsm`, `.xltm`
 - **Identified by:** `FormatDetector`: the package declares the Excel workbook content
-  type for its main part. `.xlsm`, `.xltx`, `.xltm`, `.xlsb`, and legacy `.xls` are
-  recognized and rejected with `unsupported_format` (see
+  type, or a macro-enabled one, for its main part. `.xltx`, `.xlsb`, and legacy `.xls`
+  are recognized and rejected with `unsupported_format` (see
   [Formats and routing](README.md#formats-and-routing)).
+- **Macro-enabled files:** `openpyxl` reads `.xlsm` and `.xltm` as it reads `.xlsx`,
+  and drops the VBA project (`keep_vba` is off). Macros are never run.
 
 ## Structure
 
@@ -194,7 +198,8 @@ to `ws.iter_rows()`. The `<4.0` pin guards against changes.
 
 On 30 real workbooks in `mock_data/xlsx`, `tests/test_mock_data.py` finds every text cell
 of every sheet in the output, and requesting each workbook in 2-sheet ranges returns
-exactly the whole-workbook result. The local check cell covers formulas evaluated
+exactly the whole-workbook result. The same holds for 14 macro-enabled `.xlsm` workbooks
+(Apache POI test files), including one with array formulas saved without cached results. The local check cell covers formulas evaluated
 without cached results, merged two-row headers, units, key/value blocks, notes, and the
 cell limit. The largest mock workbook (about 800 KB, 20 sheets) parses in about 1 s.
 
@@ -203,9 +208,10 @@ cell limit. The largest mock workbook (about 800 KB, 20 sheets) parses in about 
 - Hidden sheets are included.
 - Cell comments, charts, images, shapes, and data-validation lists are not extracted.
 - Rich-text formatting and hyperlink targets are dropped; the cell text is kept.
-- Not supported: `.xlsm` (supporting it means accepting its MIME type in `XlsxParser`
-  and testing it), templates, `.xls`, and `.xlsb`; each is
-  rejected by name with `unsupported_format`.
+- Array formulas (Ctrl+Shift+Enter) and data-table formulas are not evaluated: they
+  show their cached result, or `#UNSUPPORTED` when the file has none.
+- Not supported: the `.xltx` template, `.xls`, and `.xlsb`; each is rejected by name
+  with `unsupported_format`.
 - Very large sheets are slower: blocks are found by scanning every row against every
   used column, and the workbook is loaded twice. A sheet over `MAX_SHEET_CELLS`
   (2,000,000 populated cells) rejects the whole file.
