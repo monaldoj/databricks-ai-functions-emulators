@@ -34,7 +34,7 @@ that power them.
 
 ### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, and Outlook
 
-**Version 1.1.0.** Builds and deploys an MLflow pyfunc model
+**Version 1.1.1.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
 parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), and Outlook `.msg` files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is

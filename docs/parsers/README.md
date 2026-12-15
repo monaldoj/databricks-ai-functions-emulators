@@ -409,6 +409,14 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 
 ## Changes by version
 
+- **1.1.1**
+  - Deployment only; parsing and output are unchanged, and so are the parser versions.
+  - The logging cell pins `numpy`, `pydantic`, and `cloudpickle` in `pip_requirements` to
+    the versions installed where the notebook runs, read with `importlib.metadata`,
+    instead of fixed versions (`numpy<2.3`, `pydantic==2.10.6`, `cloudpickle==3.1.2`).
+    The fixed pins differed from serverless environment versions 5 and 6, and the
+    served model then failed to load (`DEPLOYMENT_FAILED`, `TypeError`). The pinned
+    versions are recorded in the run's `versions.json`.
 - **1.1.0**
   - Macro-enabled Office files: `.docm`, `.dotm` (`DocxParser` 1.1.0), `.xlsm`, `.xltm`
     (`XlsxParser` 1.1.0), `.pptm`, `.ppsm`, `.potm` (`PptxParser` 1.1.0), on their own
@@ -650,6 +658,20 @@ The parsers are notebook cells, not an installed package.
   pointing to its page in `docs/parsers/`.
 - **Rejected:** a separate Python package (`code_paths` or a wheel). It would add a
   build and release step, and the notebook would no longer deploy on its own.
+
+### Pin the pickling libraries to the notebook's environment
+
+`numpy`, `pydantic`, and `cloudpickle` are pinned in `pip_requirements` to the exact
+versions installed where the logging cell runs, read at logging time.
+
+- **Why:** the model is pickled with those libraries and loaded with them in the
+  serving container. If the container installs other versions, the model can fail to
+  load. Fixed pins in the notebook go stale as serverless environment versions (and
+  Databricks Runtime versions) change; reading the versions keeps them equal to the
+  ones the model was pickled with.
+- **Cost:** the serving container's versions follow whatever environment the notebook
+  ran in, so two runs on different environments register models with different pins.
+  The pins are recorded in each run's `versions.json`.
 
 ### The pipeline owns large documents
 
