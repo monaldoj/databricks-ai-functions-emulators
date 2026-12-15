@@ -167,6 +167,10 @@ parser, pages, and error count.
   `parse_failed`.
 - Pages skipped by the time budget have to be re-requested (`page_index`, or
   `page_start` and `page_limit`).
+- Throughput is bounded by the workspace's Foundation Model API rate limits, mainly
+  output tokens per minute (100,000 by default for `databricks-gemini-3-8-flash`).
+  Raising it is advised before parsing larger files, such as PDFs of 5 MB or more; see
+  [Foundation Model API rate limits](README.md#foundation-model-api-rate-limits-raise-the-output-token-limit-for-large-files).
 
 ## Verification
 
