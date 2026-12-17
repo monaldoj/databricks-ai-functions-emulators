@@ -34,7 +34,7 @@ that power them.
 
 ### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, and Outlook
 
-**Version 1.1.1.** Builds and deploys an MLflow pyfunc model
+**Version 1.2.0.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
 parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), and Outlook `.msg` files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
@@ -63,7 +63,12 @@ is remote FMAPI, so no GPU is needed.
   password-protected files, other images) is rejected by name. A failed row returns a
   schema-valid envelope with `row_error: <code>: <message>`, using stable codes
   (`unsupported_format`, `content_mismatch`, `unrecognized_format`, `limit_exceeded`,
-  `invalid_request`, `parse_failed`).
+  `invalid_request`, `invalid_model`, `model_unavailable`, `parse_failed`).
+- **Model choice:** an optional `model` column sends a row's OCR and layout calls to
+  another model from `ALLOWED_MODELS` (configuration cell); without it, the defaults
+  (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`) are used. A name that isn't allowed fails the
+  row with `invalid_model`, which lists the allowed names; a model whose endpoint is
+  missing or refuses access fails it with `model_unavailable`.
 - **DOCX** (`python-docx`): Word styles set the element types, tables become HTML,
   images with alt text become figures, and headers/footers are emitted once. A DOCX
   stores no layout, so bounding boxes only keep reading order, and page numbers are

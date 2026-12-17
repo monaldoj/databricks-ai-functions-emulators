@@ -215,7 +215,9 @@ can filter or count by them:
 | `content_mismatch` | Declared a supported type; the content is a different one | `sent as Excel workbook (.xlsx, ...), but the content is Word document (.docx, ...)` |
 | `unrecognized_format` | The content matches no known format | `the content matches no known file format. Supported: ...` |
 | `limit_exceeded` | Over a configured limit (see [Limits](#limits)) | `package unpacks to 629,146,060 bytes; limit 536,870,912`, or `request selects 1,100 pages for OCR; limit 1,024 per request. Request page ranges with page_start and page_limit` |
-| `invalid_request` | A required column is missing or malformed | `file_b64 is required` |
+| `invalid_request` | A required column is missing or malformed | `file_b64 is required`, or `model must be a string, got 7` |
+| `invalid_model` | The `model` column names a model this endpoint doesn't allow (see [Choosing the model](#choosing-the-model)) | `model 'gpt-4o' is not available on this endpoint. Available: databricks-gemini-3-8-flash, databricks-gemini-3-8. Omit model (or send null) to use the default, databricks-gemini-3-8-flash` |
+| `model_unavailable` | An allowed model's endpoint doesn't exist or refused access (HTTP 401, 403, or 404) | `model 'databricks-gemini-3-8' could not be called (HTTP 404): ... Check that the serving endpoint 'databricks-gemini-3-8' exists in this workspace and that this endpoint was deployed with it in ALLOWED_MODELS` |
 | `parse_failed` | Anything else, such as a corrupt file | `parse_failed: PdfiumError: ...` |
 
 Problems with individual PDF pages are not row errors. The row returns its other
@@ -241,11 +243,44 @@ are replaced with `<file>` so the same failure always reads the same.
 | `page_limit` | Number of pages to return, starting at `page_start`. Default `DEFAULT_PAGE_LIMIT` (1024). |
 | `page_index` | A single page, 0-based. When set, `page_start` and `page_limit` are ignored. |
 | `reformat` | `true` (default): the 2.0 envelope. `false`: the raw pages shape; for PDF and images, the OCR output with no reformat call. |
+| `model` | Optional. A model from `ALLOWED_MODELS` for this row's OCR and layout calls (PDF, images, PPTX pictures, and those in .msg attachments). Null or missing: the defaults, `VISION_ENDPOINT` and `REFORMAT_ENDPOINT`. See [Choosing the model](#choosing-the-model). |
 | `file_path`, `file_name`, `file_size`, `file_modification_time` | Copied to `metadata.file_metadata`; defaults when missing. |
 
 For the three page columns, `-1` or null means not set. Pages past the end are left
 out with no error, so a range that starts past the last page returns an envelope with
 no pages. A non-integer page column is an `invalid_request`.
+
+### Choosing the model
+
+By default, every OCR call goes to `VISION_ENDPOINT` and every layout call to
+`REFORMAT_ENDPOINT` (both `databricks-gemini-3-8-flash`). A row can send both to
+another model with the `model` column:
+
+```sql
+named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
+             'model', 'databricks-gemini-3-8')
+```
+
+- **Allowed models.** `ALLOWED_MODELS` in the configuration cell lists the models a
+  row may choose; the two defaults are always allowed. The names are matched without
+  case, after trimming spaces.
+- **Before any work.** A name outside the list fails the row with `invalid_model`,
+  which lists the allowed names and the default. It is checked for every row, so a
+  wrong name is reported for an Office file too, though Office files make no model
+  calls.
+- **When an allowed model can't be called.** If its endpoint doesn't exist in the
+  workspace, or refuses the served model's credential (HTTP 401, 403, or 404), the row
+  fails with one `model_unavailable` error naming the model, and the remaining pages
+  are not attempted. Other model errors (rate limits, timeouts, a page the model can't
+  read) stay per page, as for the defaults.
+- **Deployment.** The logging cell declares every allowed model as a serving-endpoint
+  resource, so the served model gets credentials for exactly these endpoints.
+  Each must exist in the workspace, accept images and structured outputs
+  (`response_format` with a JSON schema), and be one that whoever runs the endpoint
+  cell can query. Changing `ALLOWED_MODELS` means re-running the logging and endpoint
+  cells.
+- **Logs.** Each row's log line has `model=<name>`, or `model=default`. The startup
+  line lists the allowed models.
 
 ### Adding a type
 
@@ -409,6 +444,17 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 
 ## Changes by version
 
+- **1.2.0**
+  - An optional `model` column chooses the model for a row's OCR and layout calls,
+    from `ALLOWED_MODELS` (configuration cell). Rows without it use `VISION_ENDPOINT`
+    and `REFORMAT_ENDPOINT`, as before. See [Choosing the model](#choosing-the-model).
+  - New error codes: `invalid_model` for a name that isn't allowed, and
+    `model_unavailable` when a model's endpoint doesn't exist or refuses access (HTTP
+    401, 403, or 404). Before, a missing endpoint gave an `ocr_failed: NotFoundError`
+    entry for every page.
+  - Parser output for rows without `model` is unchanged, and so are the parser
+    versions. `parse()` takes a `model` argument, which parsers that make no model
+    calls ignore.
 - **1.1.1**
   - Deployment only; parsing and output are unchanged, and so are the parser versions.
   - The logging cell pins `numpy`, `pydantic`, and `cloudpickle` in `pip_requirements` to
@@ -637,6 +683,25 @@ failure is logged with the emulator version, file name, and code.
 - **Why:** one bad file doesn't fail a batch `ai_query` over a whole volume, and the
   error is visible in the output table next to the path. The stable codes let a
   pipeline count or route failures without parsing messages.
+
+### One `model` column, from an allowlist
+
+A row chooses one model for both of its OCR and layout calls, and only from
+`ALLOWED_MODELS`.
+
+- **Why one column:** the two calls use the same model by default, and callers think
+  of "the model", not the two steps. A separate layout model can be added later as
+  another optional column, without changing this one.
+- **Why an allowlist:** the served model can only call endpoints declared as resources
+  when it is logged; any other name would fail with a permission error after the file
+  was rendered. Checking the name first gives one clear `invalid_model` error and costs
+  nothing. It also keeps callers to models that have been checked to return this
+  output.
+- **Why `model_unavailable` fails the row:** a model that doesn't exist or refuses
+  access fails the same way on every page, so one error naming the model is clearer
+  than one per page, and the rest of the pages aren't attempted.
+- **Cost:** adding a model means editing `ALLOWED_MODELS` and re-running the logging
+  and endpoint cells.
 
 ### Keep the `reformat` column
 
