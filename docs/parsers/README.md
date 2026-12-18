@@ -1,6 +1,6 @@
 # Parsing structure: `ai-parse-document-fmapi.ipynb`
 
-The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word .doc (best effort), and Outlook .msg files into the
+The notebook turns PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word .doc (best effort), Outlook .msg, plain text (.txt), and CSV files into the
 Databricks `ai_parse_document` 2.0 schema. It is deployed as one MLflow model,
 `<catalog>.<schema>.ai-parse-document-fmapi`, and one serving endpoint,
 `ai-parse-document-fmapi`, which each release updates in place (see
@@ -10,7 +10,7 @@ Foundation Model API endpoints the workspace allows can be used. PDF and images 
 through FMAPI vision OCR. Office files are read from their structure, except that
 pictures on PPTX slides are OCR'd through the same vision pipeline. A .msg file's
 message is read from its properties, and its attachments are handed to their own
-parsers.
+parsers. Text and CSV files are decoded and read directly.
 
 This page covers the structure shared by all parsers and the reasons behind it. Each
 parser has its own page:
@@ -21,6 +21,7 @@ parser has its own page:
 - [XLSX parser](xlsx.md)
 - [PPTX parser](pptx.md)
 - [Outlook .msg parser](msg.md)
+- [Plain text and CSV parsers](text.md)
 
 Version 1.0.0 built on this notebook's PDF and image emulator at upstream commit
 `0111e6b`, whose vision pipeline it keeps; later versions are listed in
@@ -63,13 +64,14 @@ its own (for example, a parser with lower `Limits`).
 |---|---|---|
 | Configuration | (constants) | `EMULATOR_VERSION`, names, FMAPI endpoints and vision settings, `DEFAULT_PAGE_LIMIT`, `MAX_*` limits |
 | Schema | `AiParseDocumentEnvelope`, `Element`, ... | The strict `ai_parse_document` 2.0 Pydantic model |
-| Core | `Limits`, `FormatDetector`, `FileFormat`, `AltTextCleaner`, `ImageFilter`, `ParseRequestError` and subclasses, `ParseResult`, `DocumentParser`, `OoxmlParser` | Shared by every parser |
+| Core | `Limits`, `FormatDetector`, `FileFormat`, `PlainText`, `AltTextCleaner`, `ImageFilter`, `ParseRequestError` and subclasses, `ParseResult`, `DocumentParser`, `OoxmlParser` | Shared by every parser |
 | Vision | `VisionPipeline`, `PageResult`; `EmbeddedImageOcr`, `ImageJob`, `ImageOcrResult` | FMAPI OCR and reformat ([raster page](raster.md)); OCR of pictures inside a document ([PPTX page](pptx.md)) |
 | Raster | `RasterParser`, `PdfParser`, `ImageParser`, `PngParser`, `JpegParser` | [Raster parsers](raster.md) |
 | DOCX | `DocxParser` | [DOCX parser](docx.md) |
 | XLSX | `XlsxParser` and its toolkit: `UnitInference`, `ValueFormatter`, `FormulaFunctions`, `FormulaTranslator`, `WorkbookEvaluator`, `SheetGrid`, `SheetReader` | [XLSX parser](xlsx.md) |
 | PPTX | `PptxParser`, `Affine` | [PPTX parser](pptx.md) |
 | MSG | `MsgParser`, `OutlookMessage`, `OutlookAttachment`, `MessageText` | [Outlook .msg parser](msg.md) |
+| Text and CSV | `TextParser`, `CsvParser` (`PlainText` is in Core) | [Plain text and CSV parsers](text.md) |
 | Registry | `ParserRegistry`, `RowRequest`; instances `LIMITS`, `VISION`, `REGISTRY` | Routing and input rows |
 | Model | `AiParseDocumentModel` | The served pyfunc |
 
@@ -87,14 +89,16 @@ AiParseDocumentModel(registry=REGISTRY, limits=LIMITS)
     │       per sheet: SheetReader(SheetGrid.from_worksheet(...), units, formatter)
     ├── PptxParser(limits, alt_text, picture_ocr)
     │       picture_ocr = EmbeddedImageOcr(vision, limits, image_filter)   (None when PPTX_OCR_PICTURES is False)
-    └── MsgParser(limits, MessageText(), image_filter)
-            .registry = the registry itself (set by ParserRegistry), to route attachments
+    ├── MsgParser(limits, MessageText(), image_filter)
+    │       .registry = the registry itself (set by ParserRegistry), to route attachments
+    ├── TextParser(limits)
+    └── CsvParser(limits, rows_per_page=CSV_ROWS_PER_PAGE)
 ```
 
 ## Parser classes
 
 ```
-DocumentParser            base: type metadata, select_page_ids(), parse(raw, page_limit, page_index, page_start, reformat)
+DocumentParser            base: type metadata, select_page_ids(), parse(raw, page_limit, page_index, page_start, reformat, deadline, model)
 ├── RasterParser          page images -> VisionPipeline (OCR + reformat), a window of pages at a time
 │   ├── PdfParser         pypdfium2
 │   └── ImageParser       Pillow
@@ -106,6 +110,8 @@ DocumentParser            base: type metadata, select_page_ids(), parse(raw, pag
     └── PptxParser        python-pptx; pictures -> EmbeddedImageOcr
 DocParser                 olefile; legacy Word .doc, best effort (text, tables, headings)
 MsgParser                 olefile; attachments -> ParserRegistry -> their own parsers
+TextParser                PlainText; paragraphs, form-feed pages
+CsvParser                 PlainText + csv; HTML tables, CSV_ROWS_PER_PAGE rows per page
 ```
 
 | Parser | MIME type | Extensions | Version |
@@ -117,7 +123,9 @@ MsgParser                 olefile; attachments -> ParserRegistry -> their own pa
 | `DocParser` | `application/msword` | `.doc` (best effort) | `1.0.0` |
 | `XlsxParser` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | `.xlsx`; variants `.xlsm`, `.xltm` | `1.1.0` |
 | `PptxParser` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | `.pptx`; variants `.pptm`, `.ppsm`, `.potm` | `1.1.0` |
-| `MsgParser` | `application/vnd.ms-outlook` | `.msg` | `1.1.0` |
+| `MsgParser` | `application/vnd.ms-outlook` | `.msg` | `1.2.0` |
+| `TextParser` | `text/plain` | `.txt` | `1.0.0` |
+| `CsvParser` | `text/csv` (aliases `text/x-csv`, `application/csv`, `application/x-csv`, `text/comma-separated-values`) | `.csv` | `1.0.0` |
 
 Variants are the macro-enabled formats (`DocumentParser.variants`, by their own MIME
 types, such as `application/vnd.ms-powerpoint.presentation.macroenabled.12` for
@@ -126,7 +134,8 @@ error messages like the main one.
 
 What a page is: a PDF page (the image is page 0), an estimated page for DOCX, a
 worksheet for XLSX, a slide for PPTX. For .msg, page 0 is the message, and each
-attachment's own pages follow it.
+attachment's own pages follow it. A text file's pages are separated by form feeds (one
+page if it has none); a CSV file's are `CSV_ROWS_PER_PAGE` rows each.
 
 Each parser class holds its type's details (`mime_type`, `extensions`, `aliases`,
 `variants`, `version`) and its parse logic. Whether a file is that type is decided by
@@ -175,6 +184,8 @@ the file is called or labeled:
 | OLE2 compound file | Names at the top of the file's directory (read with `olefile`) | Outlook `.msg` (`__properties_version1.0`) and legacy Word `.doc` (`WordDocument`) (supported); legacy `.xls`, `.ppt`; password-protected Office files (`EncryptedPackage`); other OLE2 files |
 | Signature bytes | First bytes | PDF, PNG, JPEG (supported); GIF, TIFF, WebP, BMP |
 | Other ZIP | No Office main part | ZIP archive |
+| Text | `{\rtf` at the start | RTF document (rejected; save it as .docx) |
+| Text | A Unicode byte-order mark; or no NUL bytes in the first 64 KB, which decode as UTF-8 or Windows-1252 with at most 1% control characters (`PlainText`) | Plain text (supported). A CSV file is plain text by content: see [Routing](#routing) |
 
 Each format has its registered MIME type, a display name, and, when unsupported, a
 hint saying what to do instead (`FormatDetector.FORMATS`). The package index is read
@@ -182,7 +193,7 @@ with `defusedxml` and capped at 1 MiB, before any other part of the file.
 
 ### Routing
 
-`ParserRegistry.resolve(raw, mime_type)`. The declared `mime_type` is lowercased and
+`ParserRegistry.resolve(raw, mime_type, file_name)`. The declared `mime_type` is lowercased and
 stripped of parameters (`; charset=...`). Generic values (`application/octet-stream`,
 `binary/octet-stream`, `application/zip`, `application/x-zip-compressed`) count as
 not declared.
@@ -190,15 +201,20 @@ not declared.
 | Declared `mime_type` | Content | Result |
 |---|---|---|
 | Not supported (in the list or not) | anything | `unsupported_format`, naming the declared type |
-| Supported | the same format, or another format of the same parser (`.pptm` sent as `.pptx`) | the parser |
+| Supported | the same format, or another format of the same parser (`.pptm` sent as `.pptx`), or a content type it reads (`text/csv` with plain-text content) | the parser |
 | Supported | a known unsupported format (`.ppsx` sent as `.pptx`) | `unsupported_format`, naming the content's format |
 | Supported | another supported format, or unrecognized | `content_mismatch` |
+| Not declared | plain text, with a `.csv` file name | `CsvParser` |
 | Not declared | a supported format | the parser |
 | Not declared | a known unsupported format | `unsupported_format` |
 | Not declared | unrecognized | `unrecognized_format` |
 
 Supported: `.pdf`, `.png`, `.jpg`/`.jpeg`, `.docx` (`.docm`, `.dotm`), `.xlsx` (`.xlsm`,
-`.xltm`), `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc` (best effort), and `.msg`, each by its own MIME type.
+`.xltm`), `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc` (best effort), `.msg`, `.txt`, and `.csv`, each by its own MIME type.
+The file name is only used for plain-text content, which can't name its own format:
+the model passes the row's `file_name` (or, when it has no extension, `file_path`), and
+the .msg parser passes each attachment's name. A name never overrides a real format: a
+PDF named `x.csv` is a PDF.
 Non-macro templates and slide shows (`.dotx`, `.xltx`, `.ppsx`, `.potx`), binary
 `.xlsb`, legacy `.xls` and `.ppt`, Word 6.0/95 files, password-protected Office files, and other images are
 recognized and rejected by name.
@@ -445,6 +461,13 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 ## Changes by version
 
 - **1.2.0**
+  - Plain text (`.txt`, `TextParser` 1.0.0) and CSV (`.csv`, `CsvParser` 1.0.0). Text
+    content is identified by `PlainText` (a byte-order mark, or UTF-8 or Windows-1252
+    without NUL bytes); a CSV file by its declared type or `.csv` name. Before, text
+    files were `unrecognized_format`. RTF is recognized and rejected by name. See the
+    [text and CSV page](text.md).
+  - `.txt` and `.csv` attachments in .msg files are parsed, routed by the attachment's
+    name (`MsgParser` 1.2.0); before, they were skipped as `unrecognized_format`.
   - An optional `model` column chooses the model for a row's OCR and layout calls,
     from `ALLOWED_MODELS` (configuration cell). Rows without it use `VISION_ENDPOINT`
     and `REFORMAT_ENDPOINT`, as before. See [Choosing the model](#choosing-the-model).
@@ -512,11 +535,15 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   accepted undeclared, as itself, and as its base type, give the same elements as the
   base file, and parse as a .msg attachment. A `.doc` is built in memory
   (`SampleFiles.doc`) and checked element by element, with the Word 95 and password
-  rejections.
+  rejections. Text and CSV checks cover detection (and that binary samples are not
+  text), routing by declared type and by file name, RTF rejection, paragraphs and
+  form-feed pages, BOM, UTF-16, and Windows-1252 decoding, CSV quoting, delimiters,
+  ragged rows, paging with the header repeated, the cell limit, and text and CSV
+  attachments in a .msg.
 - **`tests/test_mock_data.py`** loads the schema, parser, and model cells from the
   notebook (MLflow and the Databricks SDK are stubbed; a stand-in FMAPI client answers
   model calls). It runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/doc`, `mock_data/xlsx`,
-  `mock_data/pptx`, and `mock_data/msg` through `predict()` and checks: content
+  `mock_data/pptx`, `mock_data/msg`, `mock_data/txt`, and `mock_data/csv` through `predict()` and checks: content
   detection, schema validity with no errors (other than skipped .msg attachments), sequential element IDs, page selection
   (`page_limit`, last `page_index`, past the end), that 2-page `page_start` batches
   combine to the whole-file result, raw mode, and text coverage. For PDFs, coverage
@@ -525,7 +552,8 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   `mock_data/` is git-ignored; supply your own files. The .msg and `.doc` samples
   (`mock_data/doc`), and the macro-enabled `.docm`, `.xlsm`, `.pptm`, and `.ppsm`
   samples in the docx, xlsx, and pptx folders, are Apache POI test files (`test-data`,
-  Apache License 2.0).
+  Apache License 2.0). The `.txt` and `.csv` samples are generated by
+  `tests/make_text_samples.py` (made-up content in several encodings and dialects).
 - **Smoke test cells** call the deployed endpoint through REST (in-memory samples)
   and SQL `ai_query` (files in a volume).
 
