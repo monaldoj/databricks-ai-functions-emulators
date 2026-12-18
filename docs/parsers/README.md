@@ -278,7 +278,9 @@ named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
 ```
 
 - **Allowed models.** `ALLOWED_MODELS` in the configuration cell lists the models a
-  row may choose; the two defaults are always allowed. The names are matched without
+  row may choose: by default the two defaults and `databricks-gemini-3-8`. The
+  defaults are always allowed. Remove a model the workspace doesn't serve before
+  deploying (see Deployment below). The names are matched without
   case, after trimming spaces.
 - **Before any work.** A name outside the list fails the row with `invalid_model`,
   which lists the allowed names and the default. It is checked for every row, so a
@@ -293,8 +295,8 @@ named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
   resource, so the served model gets credentials for exactly these endpoints.
   Each must exist in the workspace, accept images and structured outputs
   (`response_format` with a JSON schema), and be one that whoever runs the endpoint
-  cell can query. Changing `ALLOWED_MODELS` means re-running the logging and endpoint
-  cells.
+  cell can query; one that is missing fails the endpoint's deployment. Changing
+  `ALLOWED_MODELS` means re-running the logging and endpoint cells.
 - **Logs.** Each row's log line has `model=<name>`, or `model=default`. The startup
   line lists the allowed models.
 
@@ -470,7 +472,8 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
     name (`MsgParser` 1.2.0); before, they were skipped as `unrecognized_format`.
   - An optional `model` column chooses the model for a row's OCR and layout calls,
     from `ALLOWED_MODELS` (configuration cell). Rows without it use `VISION_ENDPOINT`
-    and `REFORMAT_ENDPOINT`, as before. See [Choosing the model](#choosing-the-model).
+    and `REFORMAT_ENDPOINT`, as before. `ALLOWED_MODELS` adds `databricks-gemini-3-8`.
+    See [Choosing the model](#choosing-the-model).
   - New error codes: `invalid_model` for a name that isn't allowed, and
     `model_unavailable` when a model's endpoint doesn't exist or refuses access (HTTP
     401, 403, or 404). Before, a missing endpoint gave an `ocr_failed: NotFoundError`
