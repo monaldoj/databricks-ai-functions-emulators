@@ -91,6 +91,7 @@ that break the strict 2.0 contract, as upstream does when it builds the envelope
 |---|---|---|
 | `VISION_ENDPOINT` | `databricks-gemini-3-8-flash` | OCR |
 | `REFORMAT_ENDPOINT` | `databricks-gemini-3-8-flash` | Layout |
+| `ALLOWED_MODELS` | the two above and `databricks-gemini-3-8` | Models a row may choose with its `model` column, for both calls ([Choosing the model](README.md#choosing-the-model)) |
 | `RENDER_DPI` | 200 | PDF render resolution |
 | `VISION_MAX_TOKENS` | 16384 | OCR reply, per page |
 | `REFORMAT_MAX_TOKENS` | 16384 | Layout reply, per page |
