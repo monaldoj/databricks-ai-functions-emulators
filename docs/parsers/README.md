@@ -232,7 +232,7 @@ can filter or count by them:
 | `unrecognized_format` | The content matches no known format | `the content matches no known file format. Supported: ...` |
 | `limit_exceeded` | Over a configured limit (see [Limits](#limits)) | `package unpacks to 629,146,060 bytes; limit 536,870,912`, or `request selects 1,100 pages for OCR; limit 1,024 per request. Request page ranges with page_start and page_limit` |
 | `invalid_request` | A required column is missing or malformed | `file_b64 is required`, or `model must be a string, got 7` |
-| `invalid_model` | The `model` column names a model this endpoint doesn't allow (see [Choosing the model](#choosing-the-model)) | `model 'gpt-4o' is not available on this endpoint. Available: databricks-gemini-3-8-flash, databricks-gemini-3-8. Omit model (or send null) to use the default, databricks-gemini-3-8-flash` |
+| `invalid_model` | The `model` or `reformat_model` column names a model this endpoint doesn't allow (see [Choosing the model](#choosing-the-model)) | `model 'gpt-4o' is not available on this endpoint. Available: databricks-gemini-3-8-flash, databricks-gemini-3-8. Omit model (or send null) to use the default, databricks-gemini-3-8-flash` |
 | `model_unavailable` | An allowed model's endpoint doesn't exist or refused access (HTTP 401, 403, or 404) | `model 'databricks-gemini-3-8' could not be called (HTTP 404): ... Check that the serving endpoint 'databricks-gemini-3-8' exists in this workspace and that this endpoint was deployed with it in ALLOWED_MODELS` |
 | `parse_failed` | Anything else, such as a corrupt file | `parse_failed: PdfiumError: ...` |
 
@@ -260,6 +260,7 @@ are replaced with `<file>` so the same failure always reads the same.
 | `page_index` | A single page, 0-based. When set, `page_start` and `page_limit` are ignored. |
 | `reformat` | `true` (default): the 2.0 envelope. `false`: the raw pages shape; for PDF and images, the OCR output with no reformat call. |
 | `model` | Optional. A model from `ALLOWED_MODELS` for this row's OCR and layout calls (PDF, images, PPTX pictures, and those in .msg attachments). Null or missing: the defaults, `VISION_ENDPOINT` and `REFORMAT_ENDPOINT`. See [Choosing the model](#choosing-the-model). |
+| `reformat_model` | Optional. A model from `ALLOWED_MODELS` for this row's layout calls only; it takes precedence over `model` for those. Null or missing: `model`, else `REFORMAT_ENDPOINT`. |
 | `file_path`, `file_name`, `file_size`, `file_modification_time` | Copied to `metadata.file_metadata`; defaults when missing. |
 
 For the three page columns, `-1` or null means not set. Pages past the end are left
@@ -269,13 +270,30 @@ no pages. A non-integer page column is an `invalid_request`.
 ### Choosing the model
 
 By default, every OCR call goes to `VISION_ENDPOINT` and every layout call to
-`REFORMAT_ENDPOINT` (both `databricks-gemini-3-8-flash`). A row can send both to
-another model with the `model` column:
+`REFORMAT_ENDPOINT` (both `databricks-gemini-3-8-flash`). A row can choose other
+models with two optional columns:
+
+| `model` | `reformat_model` | OCR calls | Layout calls |
+|---|---|---|---|
+| missing | missing | `VISION_ENDPOINT` | `REFORMAT_ENDPOINT` |
+| A | missing | A | A |
+| missing | B | `VISION_ENDPOINT` | B |
+| A | B | A | B |
 
 ```sql
+-- the larger model for both calls
 named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
              'model', 'databricks-gemini-3-8')
+-- the larger model for OCR, the default for layout
+named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
+             'model', 'databricks-gemini-3-8', 'reformat_model', 'databricks-gemini-3-8-flash')
 ```
+
+Layout calls take OCR text, not images, so a separate layout model is a way to spend
+less on that step, or to spread a large file's calls over two models' rate limits
+(FMAPI limits are per model). Both columns are checked against the same
+`ALLOWED_MODELS`, so every allowed model must accept images, even one only used for
+layout.
 
 - **Allowed models.** `ALLOWED_MODELS` in the configuration cell lists the models a
   row may choose: by default the two defaults and `databricks-gemini-3-8`. The
@@ -283,7 +301,7 @@ named_struct('file_b64', base64(content), 'mime_type', 'application/pdf',
   deploying (see Deployment below). The names are matched without
   case, after trimming spaces.
 - **Before any work.** A name outside the list fails the row with `invalid_model`,
-  which lists the allowed names and the default. It is checked for every row, so a
+  which names the column and lists the allowed names and the default. It is checked for every row, so a
   wrong name is reported for an Office file too, though Office files make no model
   calls.
 - **When an allowed model can't be called.** If its endpoint doesn't exist in the
@@ -470,9 +488,10 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
     [text and CSV page](text.md).
   - `.txt` and `.csv` attachments in .msg files are parsed, routed by the attachment's
     name (`MsgParser` 1.2.0); before, they were skipped as `unrecognized_format`.
-  - An optional `model` column chooses the model for a row's OCR and layout calls,
-    from `ALLOWED_MODELS` (configuration cell). Rows without it use `VISION_ENDPOINT`
-    and `REFORMAT_ENDPOINT`, as before. `ALLOWED_MODELS` adds `databricks-gemini-3-8`.
+  - Optional `model` and `reformat_model` columns choose a row's models, from
+    `ALLOWED_MODELS` (configuration cell): `model` for OCR and layout calls, and
+    `reformat_model`, when set, for layout calls. Rows without them use
+    `VISION_ENDPOINT` and `REFORMAT_ENDPOINT`, as before. `ALLOWED_MODELS` adds `databricks-gemini-3-8`.
     See [Choosing the model](#choosing-the-model).
   - New error codes: `invalid_model` for a name that isn't allowed, and
     `model_unavailable` when a model's endpoint doesn't exist or refuses access (HTTP
@@ -715,14 +734,21 @@ failure is logged with the emulator version, file name, and code.
   error is visible in the output table next to the path. The stable codes let a
   pipeline count or route failures without parsing messages.
 
-### One `model` column, from an allowlist
+### A `model` column, an optional `reformat_model`, and one allowlist
 
-A row chooses one model for both of its OCR and layout calls, and only from
-`ALLOWED_MODELS`.
+A row chooses one model for both of its calls with `model`, and can choose a different
+layout model with `reformat_model`, only from `ALLOWED_MODELS`.
 
-- **Why one column:** the two calls use the same model by default, and callers think
-  of "the model", not the two steps. A separate layout model can be added later as
-  another optional column, without changing this one.
+- **Why `model` sets both:** the two calls use the same model by default, and most
+  callers think of "the model", not the two steps; one column keeps their rows simple.
+- **Why `reformat_model` too:** the layout call reads OCR text, not images, so it can
+  use a cheaper or faster model, or a different model's rate limit. It is optional and
+  takes precedence over `model` for layout calls only.
+- **Rejected:** two required columns (`vision_model`, `reformat_model`), which make
+  every caller learn the two steps; and named profiles (`profile`: `"accurate"` ->
+  a model pair), which hide endpoint names but add a concept to maintain.
+- **One allowlist for both:** simpler to configure. The cost is that every allowed
+  model must accept images, including one meant only for layout.
 - **Why an allowlist:** the served model can only call endpoints declared as resources
   when it is logged; any other name would fail with a permission error after the file
   was rendered. Checking the name first gives one clear `invalid_model` error and costs

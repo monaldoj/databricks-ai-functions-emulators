@@ -71,8 +71,9 @@ is remote FMAPI, so no GPU is needed.
   (`unsupported_format`, `content_mismatch`, `unrecognized_format`, `limit_exceeded`,
   `invalid_request`, `invalid_model`, `model_unavailable`, `parse_failed`).
 - **Model choice:** an optional `model` column sends a row's OCR and layout calls to
-  another model from `ALLOWED_MODELS` (configuration cell); without it, the defaults
-  (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`) are used. A name that isn't allowed fails the
+  another model from `ALLOWED_MODELS` (configuration cell), and an optional
+  `reformat_model` column sends its layout calls to a different one; without them, the
+  defaults (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`) are used. A name that isn't allowed fails the
   row with `invalid_model`, which lists the allowed names; a model whose endpoint is
   missing or refuses access fails it with `model_unavailable`.
 - **DOCX** (`python-docx`): Word styles set the element types, tables become HTML,
