@@ -32,11 +32,11 @@ that power them.
 
 ## Notebooks
 
-### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, and Outlook
+### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, Outlook, text, and CSV
 
-**Version 1.1.1.** Builds and deploys an MLflow pyfunc model
+**Version 1.2.0.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
-parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), and Outlook `.msg` files into the
+parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), Outlook `.msg`, plain text (`.txt`), and CSV files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
 needed. Output is the 2.0 JSON string in a `response` column, validated against a strict
 Pydantic model (`extra="forbid"`), behind a **CPU** Model Serving endpoint: all inference
@@ -53,17 +53,29 @@ is remote FMAPI, so no GPU is needed.
 - **Office files** are read directly from their structure (pure Python). DOCX and XLSX
   make no model calls; pictures on PPTX slides are OCR'd through the same vision
   pipeline as PDF pages.
+- **Plain text and CSV** (no dependencies, no model calls): the encoding is detected
+  (byte-order mark, UTF-8, or Windows-1252). A `.txt` file's paragraphs become text
+  elements, with form feeds as page breaks; a CSV file becomes HTML tables of
+  `CSV_ROWS_PER_PAGE` rows per page, each with the header row. Text has no signature,
+  so a CSV file is recognized by its declared type (`text/csv`) or its `.csv` name.
+  See [docs/parsers/text.md](docs/parsers/text.md).
 - **Dispatch by type.** Each file type is a parser class (`PdfParser`, `PngParser`,
-  `JpegParser`, `DocxParser`, `DocParser`, `XlsxParser`, `PptxParser`, `MsgParser`) in a `ParserRegistry`. Every file's format is identified from its content;
+  `JpegParser`, `DocxParser`, `DocParser`, `XlsxParser`, `PptxParser`, `MsgParser`, `TextParser`, `CsvParser`) in a `ParserRegistry`. Every file's format is identified from its content;
   the declared `mime_type`, when given, must be a supported type and agree with it.
   Supported: `.pdf`, `.png`, `.jpg`, `.docx` (`.docm`, `.dotm`), `.xlsx` (`.xlsm`, `.xltm`),
-  `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc`, `.msg`. Macro-enabled files are read like the base
+  `.pptx` (`.pptm`, `.ppsm`, `.potm`), `.doc`, `.msg`, `.txt`, `.csv`. Macro-enabled files are read like the base
   format; their macros are never opened or run. Everything else that can be
   recognized (non-macro templates and slide shows, legacy `.xls`/`.ppt`, Word 6.0/95,
   password-protected files, other images) is rejected by name. A failed row returns a
   schema-valid envelope with `row_error: <code>: <message>`, using stable codes
   (`unsupported_format`, `content_mismatch`, `unrecognized_format`, `limit_exceeded`,
-  `invalid_request`, `parse_failed`).
+  `invalid_request`, `invalid_model`, `model_unavailable`, `parse_failed`).
+- **Model choice:** an optional `model` column sends a row's OCR and layout calls to
+  another model from `ALLOWED_MODELS` (configuration cell), and an optional
+  `reformat_model` column sends its layout calls to a different one; without them, the
+  defaults (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`) are used. A name that isn't allowed fails the
+  row with `invalid_model`, which lists the allowed names; a model whose endpoint is
+  missing or refuses access fails it with `model_unavailable`.
 - **DOCX** (`python-docx`): Word styles set the element types, tables become HTML,
   images with alt text become figures, and headers/footers are emitted once. A DOCX
   stores no layout, so bounding boxes only keep reading order, and page numbers are
@@ -122,11 +134,12 @@ implementation, decisions, and known limits.
 
 Local tests: `tests/test_mock_data.py` loads the notebook's parser and model
 cells and runs every file in `mock_data/pdf`, `mock_data/docx`, `mock_data/doc`, `mock_data/xlsx`,
-`mock_data/pptx`, and `mock_data/msg` through `predict()` (model calls go to a stand-in
+`mock_data/pptx`, `mock_data/msg`, `mock_data/txt`, and `mock_data/csv` through `predict()` (model calls go to a stand-in
 FMAPI client), checking schema validity, page selection, raw mode, and text coverage.
 For PDFs and PPTX pictures this tests rendering and the OCR and layout code paths, not
 OCR quality, which needs a real FMAPI endpoint. `mock_data/` is
-git-ignored; supply your own files there.
+git-ignored; supply your own files there. The text and CSV samples are generated:
+`python3 tests/make_text_samples.py` writes them to `mock_data/txt` and `mock_data/csv`.
 
 ```bash
 uv run --no-project --with "python-docx>=1.1.0,<2.0.0" --with "openpyxl>=3.1,<4.0" \
