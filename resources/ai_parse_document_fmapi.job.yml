@@ -13,6 +13,8 @@ resources:
           default: ${var.catalog}
         - name: schema
           default: ${var.parse_schema}
+        - name: extra_allowed_models
+          default: ${var.extra_allowed_models}
       tasks:
         - task_key: deploy
           # No compute: serverless. The environment version is the notebook's own.

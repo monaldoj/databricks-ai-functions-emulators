@@ -236,8 +236,10 @@ databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog
   folder) and `prod` (deployed under `/Workspace/Shared/.bundle/`). The notebooks'
   endpoint and model names are not prefixed, so `dev` and `prod` in the same workspace
   share endpoints.
-- `ALLOWED_MODELS` in `ai-parse-document-fmapi` lists `databricks-gemini-3-8`; remove it
-  before running the job in a workspace that doesn't serve it.
+- `ai-parse-document-fmapi` allows `databricks-gemini-3-8` as a row's model besides the
+  defaults (the `extra_allowed_models` variable and widget, comma-separated). Every
+  allowed model must be served in the workspace, or the endpoint fails to deploy, so
+  where it isn't, pass `--var="extra_allowed_models="`.
 
 ### GovCloud note
 

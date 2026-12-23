@@ -36,6 +36,11 @@ variables:
   embeddings_schema:
     description: Schema for the embeddinggemma-2 model
     default: embeddings
+  extra_allowed_models:
+    description: >-
+      Comma-separated models a row may choose in ai-parse-document-fmapi besides the
+      defaults. Each must be served in the workspace; set "" where it isn't.
+    default: databricks-gemini-3-8
 
 targets:
   dev:

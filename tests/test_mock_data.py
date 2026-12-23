@@ -90,7 +90,8 @@ def load_notebook():
               "# PPTX parser (docs/parsers/pptx.md)", "# Outlook .msg parser", "# Plain text and CSV parsers",
               "# Registry and requests",
               "class AiParseDocumentModel")
-    ns = {"__name__": "__main__", "CATALOG": "test", "SCHEMA": "test"}
+    ns = {"__name__": "__main__", "CATALOG": "test", "SCHEMA": "test",
+          "EXTRA_ALLOWED_MODELS": ["databricks-gemini-3-8"]}  # set by the workspace configuration cell
     for marker in wanted:
         matches = [c for c in cells if marker in c and not c.lstrip().startswith("%")]
         assert len(matches) == 1, f"expected one notebook cell containing {marker!r}"

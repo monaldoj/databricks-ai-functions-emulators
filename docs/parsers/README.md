@@ -296,9 +296,10 @@ less on that step, or to spread a large file's calls over two models' rate limit
 layout.
 
 - **Allowed models.** `ALLOWED_MODELS` in the configuration cell lists the models a
-  row may choose: by default the two defaults and `databricks-gemini-3-8`. The
-  defaults are always allowed. Remove a model the workspace doesn't serve before
-  deploying (see Deployment below). The names are matched without
+  row may choose: the two defaults, which are always allowed, plus the
+  `extra_allowed_models` widget (comma-separated; default `databricks-gemini-3-8`), which
+  the bundle job passes as a parameter. Leave out a model the workspace doesn't serve
+  (see Deployment below). The names are matched without
   case, after trimming spaces.
 - **Before any work.** A name outside the list fails the row with `invalid_model`,
   which names the column and lists the allowed names and the default. It is checked for every row, so a
