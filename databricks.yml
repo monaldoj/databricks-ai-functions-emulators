@@ -36,6 +36,22 @@ variables:
   embeddings_schema:
     description: Schema for the embeddinggemma-2 model
     default: embeddings
+
+  # Endpoint and registered model names (models are registered in catalog.schema). These
+  # defaults are the prod names; the dev target prefixes them, so a dev run never replaces
+  # an endpoint that prod callers use.
+  parse_endpoint_name:
+    default: ai-parse-document-fmapi
+  parse_model_name:
+    default: ai-parse-document-fmapi
+  prep_endpoint_name:
+    default: ai-prep-search-fmapi
+  prep_model_name:
+    default: ai-prep-search-fmapi
+  embedding_endpoint_name:
+    default: embeddinggemma-2
+  embedding_model_name:
+    default: embeddinggemma-2
   vision_endpoint:
     description: Foundation Model API endpoint for OCR in ai-parse-document-fmapi (must accept images)
     default: databricks-gemini-3-8-flash
@@ -53,13 +69,22 @@ variables:
 
 targets:
   dev:
-    # Jobs are named "[dev <user>] ..." and deployed under the user's home folder.
-    # The notebooks' endpoint and model names are not prefixed: dev and prod in the
-    # same workspace share them.
+    # Jobs are named "[dev <user>] ..." and deployed under the user's home folder, and
+    # endpoints and models are named "dev-<user>-...", so dev runs have their own.
     mode: development
     default: true
+    variables:
+      parse_endpoint_name: dev-${workspace.current_user.short_name}-ai-parse-document-fmapi
+      parse_model_name: dev-${workspace.current_user.short_name}-ai-parse-document-fmapi
+      prep_endpoint_name: dev-${workspace.current_user.short_name}-ai-prep-search-fmapi
+      prep_model_name: dev-${workspace.current_user.short_name}-ai-prep-search-fmapi
+      embedding_endpoint_name: dev-${workspace.current_user.short_name}-embeddinggemma-2
+      embedding_model_name: dev-${workspace.current_user.short_name}-embeddinggemma-2
 
   prod:
+    # Deployed under the deploying user's home folder (not /Workspace/Shared, which every
+    # workspace user can write to). For a shared production deployment, deploy as a
+    # service principal: set run_as and a root_path in its folder.
     mode: production
     workspace:
-      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

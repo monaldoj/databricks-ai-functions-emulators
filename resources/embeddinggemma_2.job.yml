@@ -13,6 +13,10 @@ resources:
           default: ${var.catalog}
         - name: schema
           default: ${var.embeddings_schema}
+        - name: endpoint_name
+          default: ${var.embedding_endpoint_name}
+        - name: model_name
+          default: ${var.embedding_model_name}
       tasks:
         - task_key: deploy
           notebook_task:

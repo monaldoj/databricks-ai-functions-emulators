@@ -19,6 +19,10 @@ resources:
           default: ${var.reformat_endpoint}
         - name: extra_allowed_models
           default: ${var.extra_allowed_models}
+        - name: endpoint_name
+          default: ${var.parse_endpoint_name}
+        - name: model_name
+          default: ${var.parse_model_name}
       tasks:
         - task_key: deploy
           # No compute: serverless. The environment version is the notebook's own.

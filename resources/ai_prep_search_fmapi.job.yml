@@ -15,6 +15,10 @@ resources:
           default: ${var.parse_schema}
         - name: chunking_model
           default: ${var.chunking_model}
+        - name: endpoint_name
+          default: ${var.prep_endpoint_name}
+        - name: model_name
+          default: ${var.prep_model_name}
       tasks:
         - task_key: deploy
           notebook_task:

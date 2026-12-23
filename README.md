@@ -228,7 +228,9 @@ databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog
   notebook's widget of the same name: `catalog`, `parse_schema` and `embeddings_schema`
   (the `schema` widget), `vision_endpoint`, `reformat_endpoint`, and
   `extra_allowed_models` (ai-parse-document-fmapi), and `chunking_model`
-  (ai-prep-search-fmapi). Set them per target in `databricks.yml` or with
+  (ai-prep-search-fmapi), and `<notebook>_endpoint_name` and `<notebook>_model_name`
+  (`parse_`, `prep_`, `embedding_`; the `endpoint_name` and `model_name` widgets; models
+  are registered in `catalog.schema`). Set them per target in `databricks.yml` or with
   `--var="name=value"`. Run by hand, a notebook uses its widget defaults, which match
   the bundle's.
 - For values specific to your workspace, put them in
@@ -242,10 +244,16 @@ databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog
   with the bundle but are not jobs: open one from the bundle's workspace folder and run
   it after the job. `ai-parse-document-fmapi-test` has widgets for the endpoint, an
   expected version, a model to try as an override, and a sample-file volume.
-- Targets: `dev` (the default; jobs prefixed with your name, deployed under your home
-  folder) and `prod` (deployed under `/Workspace/Shared/.bundle/`). The notebooks'
-  endpoint and model names are not prefixed, so `dev` and `prod` in the same workspace
-  share endpoints.
+- Targets:
+  - `dev` (the default): jobs are named `[dev <user>] ...`, and endpoints and models
+    `dev-<user>-ai-parse-document-fmapi`, ..., so a dev run never replaces an endpoint
+    that prod callers use.
+  - `prod`: the plain names (`ai-parse-document-fmapi`, `ai-prep-search-fmapi`,
+    `embeddinggemma-2`). Deployed under the deploying user's home folder; for a shared
+    production deployment, deploy as a service principal (`run_as` and its own
+    `root_path`).
+- Point the `-test` notebooks' endpoint widgets at the target's names: their defaults
+  are the prod names.
 - `ai-parse-document-fmapi` allows `databricks-gemini-3-8` as a row's model besides the
   defaults (the `extra_allowed_models` variable and widget, comma-separated). Every
   allowed model must be served in the workspace, or the endpoint fails to deploy, so
