@@ -29,6 +29,7 @@ Usage (from the repo root):
 """
 import base64
 import collections
+import dataclasses
 import html
 import io
 import json
@@ -424,9 +425,17 @@ def main():
     # API. A stand-in client answers the model calls instead.
     vision = ns["VisionPipeline"](max_attempts=1)
     vision.vision_client = StandInFmapiClient()
-    model = ns["AiParseDocumentModel"](registry=ns["ParserRegistry"].default(ns["LIMITS"], vision))
+    # Files over MAX_FILE_BYTES can't reach a real endpoint (Model Serving's 16 MiB request
+    # limit), but parsing them still exercises the parsers on large files: the mock files
+    # are parsed with a larger file limit, and each file over the real one must also be
+    # rejected by the default limits with limit_exceeded.
+    limits = dataclasses.replace(ns["LIMITS"], max_file_bytes=64 * 1024 * 1024)
+    model = ns["AiParseDocumentModel"](registry=ns["ParserRegistry"].default(limits, vision), limits=limits)
     model.log = logging.getLogger("ai_parse_document")
     model.log.setLevel(logging.WARNING)  # quiet per-row lines
+    default_model = ns["AiParseDocumentModel"](registry=ns["ParserRegistry"].default(ns["LIMITS"], vision))
+    default_model.log = model.log
+    over_limit = []
 
     kinds = {
         "pdf": (ns["PdfParser"], pdf_coverage, pdf_pages),
@@ -459,6 +468,11 @@ def main():
                 detected = DETECTED.get(kind, mime_type)
                 assert ns["FormatDetector"]().identify(raw) == detected, f"not detected as {detected}"
                 assert type(ns["REGISTRY"].resolve(raw, None, path.name)) is parser_cls, f"not routed to {parser_cls.__name__}"
+                if len(raw) > ns["LIMITS"].max_file_bytes:
+                    row = {"file_b64": base64.b64encode(raw).decode(), "mime_type": mime_type}
+                    rejected = json.loads(default_model.predict(None, pd.DataFrame([row]))["response"][0])
+                    assert rejected["error_status"][0].startswith("row_error: limit_exceeded: file "), rejected["error_status"]
+                    over_limit.append(path.name)
                 start = time.perf_counter()
                 envelope = Envelope.model_validate_json(predict(raw, page_limit=LARGE))
                 elapsed = time.perf_counter() - start
@@ -512,6 +526,9 @@ def main():
         print(f"{r['file']:<50} {r['kb']:>5}K p={r['pages']:<3} el={r['elements']:<4} "
               f"{r['ms']:>5}ms cov={r['coverage']:<4} {types_str}")
     by_ext = collections.Counter(r["ext"] for r in rows)
+    if over_limit:
+        print(f"\n{len(over_limit)} files over MAX_FILE_BYTES ({ns['LIMITS'].max_file_bytes:,}): rejected by the "
+              f"default limits with limit_exceeded, and parsed with a 64 MiB limit")
     print(f"\n{len(rows)}/{total} files passed ({', '.join(f'{k} {v}' for k, v in sorted(by_ext.items()))})")
     for name, error in failures:
         print(f"FAIL {name}: {error}")

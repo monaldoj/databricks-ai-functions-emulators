@@ -34,7 +34,7 @@ that power them.
 
 ### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, Outlook, text, and CSV
 
-**Version 1.2.0.** Builds and deploys an MLflow pyfunc model
+**Version 1.2.1.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
 parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), Outlook `.msg`, plain text (`.txt`), and CSV files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
@@ -116,8 +116,14 @@ is remote FMAPI, so no GPU is needed.
 - **Large files.** A whole file is parsed in one request: up to 1024 pages, sheets, or
   slides per row by default, and up to `MAX_OCR_PAGES` (1024) PDF pages. A PDF that
   doesn't finish within the time budget returns the pages done and names the rest in
-  `error_status`; re-request them with `page_index` or `page_start` and `page_limit`. File
-  size, unpacked package size (zip bombs), and cells per sheet are also capped.
+  `error_status`; re-request them with `page_index` or `page_start` and `page_limit`.
+  Unpacked package size (zip bombs) and cells per sheet are also capped.
+- **File size: about 12 MB.** Model Serving, and `ai_query` calling it, accepts at most
+  16 MiB per request, and the file is sent base64-encoded, so the largest file is
+  12,000,000 bytes (`MAX_FILE_BYTES`). Larger files get HTTP 400 from Model Serving
+  before reaching the endpoint; filter them out first (`WHERE length < 12000000` on
+  `read_files`). The managed `ai_parse_document` accepts up to 100 MB. See
+  [docs/parsers/README.md](docs/parsers/README.md#request-size-16-mib-per-request).
 - **FMAPI rate limits.** OCR and layout calls count against the workspace's Foundation
   Model API limits, mainly output tokens per minute (100,000 by default for
   `databricks-gemini-3-8-flash`). Raising that limit is advised before parsing larger

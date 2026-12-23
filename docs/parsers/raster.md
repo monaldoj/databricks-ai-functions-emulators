@@ -124,7 +124,7 @@ element types, confidence, error entries, `image_uri`, and metadata are the same
 | `mime_type` doesn't match the content (a PDF sent as `image/png`) | Ignored; parsed by content | `row_error: content_mismatch: sent as PNG image (...), but the content is PDF (...)` | A wrong label is reported instead of silently ignored |
 | GIF, TIFF, WebP, BMP | Parsed through Pillow as one page | `row_error: unsupported_format: GIF image ... convert it to PNG or JPEG` | The supported list is PDF, PNG, JPEG |
 | More than `MAX_OCR_PAGES` (1024) pages selected | Attempted, within the time budget | `row_error: limit_exceeded` | A hard cap on a single request |
-| File over 64 MiB | Parsed | `row_error: limit_exceeded` | Untrusted input limits |
+| File over `MAX_FILE_BYTES` (12,000,000 bytes) | Parsed | `row_error: limit_exceeded`; files over about 12.5 MB are rejected by Model Serving (HTTP 400) before they reach the model | The 16 MiB Model Serving request limit ([Request size](README.md#request-size-16-mib-per-request)) |
 | Row-level errors (corrupt file, bad base64) | `row_error: <message>` | `row_error: <code>: <message>` | Stable error codes |
 | Page selection | `page_limit`, `page_index` | Also `page_start`, for ranges | Re-running skipped pages, or batching |
 

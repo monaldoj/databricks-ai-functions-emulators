@@ -437,7 +437,7 @@ Files come from users and are treated as untrusted. A row over any limit returns
 
 | `Limits` field | Configuration constant | Default | Checked |
 |---|---|---|---|
-| `max_file_bytes` | `MAX_FILE_BYTES` | 64 MiB | On the base64 length before decoding, then on the decoded bytes |
+| `max_file_bytes` | `MAX_FILE_BYTES` | 12,000,000 bytes | On the base64 length before decoding, then on the decoded bytes. Set by the Model Serving request limit: see [Request size](#request-size-16-mib-per-request) |
 | `max_uncompressed_bytes` | `MAX_UNCOMPRESSED_BYTES` | 512 MiB | Total unpacked size of the Office ZIP package, before any part is read (zip bombs) |
 | `max_zip_entries` | `MAX_ZIP_ENTRIES` | 10,000 | Entries in the Office ZIP package |
 | `max_sheet_cells` | `MAX_SHEET_CELLS` | 2,000,000 | Populated cells in each selected worksheet (XLSX) |
@@ -445,6 +445,33 @@ Files come from users and are treated as untrusted. A row over any limit returns
 | `max_ocr_images` | `MAX_OCR_IMAGES` | 256 | Distinct pictures OCR'd in one request (PPTX). Over it, the rest are listed in `error_status` (`pictures_not_ocrd`) and the file is still parsed |
 | `max_msg_depth` | `MAX_MSG_DEPTH` | 3 | Nested .msg attachments followed; deeper ones are listed as `attachment_skipped` |
 | `max_package_index_bytes` | | 1 MiB | `[Content_Types].xml` and `_rels/.rels`, read to identify the format |
+
+### Request size: 16 MiB per request
+
+Model Serving rejects any request to a custom-model endpoint over 16 MiB (16,777,216
+bytes), and so does `ai_query`, which sends rows to the endpoint in requests of its own
+(Databricks documents the limit in "Model Serving limits and regions"). The file travels
+base64-encoded, a third larger than the file, so:
+
+- **The largest file is about 12 MB.** `MAX_FILE_BYTES` is 12,000,000 bytes, which is
+  about 16,000,000 base64 characters and leaves room for the other columns.
+- **A larger file never reaches the model.** Model Serving returns HTTP 400 (`Request
+  size cannot exceed 16777216 bytes`) before the emulator can return a `row_error`, so
+  the caller sees that error, not `limit_exceeded`. Through `ai_query`, the query
+  fails, unless it is run with `failOnError => false`, which returns the error for
+  that row.
+- **A file just under the limit** (12,000,000 bytes up to about 12,500,000) reaches the
+  model and gets `row_error: limit_exceeded: file is ... bytes; limit 12,000,000`.
+- **Filter before calling.** A pipeline over a volume should leave out files the
+  endpoint can't receive, for example
+  `WHERE length < 12000000` on `read_files(..., format => 'binaryFile')`, and report
+  them separately.
+- `ai_query` groups rows into requests itself, and the number of rows per request is
+  not documented or configurable. Each request must still fit in 16 MiB.
+
+The managed `ai_parse_document` accepts documents up to 100 MB. Larger files need a
+different way to reach the endpoint (for example a volume path instead of the bytes),
+which is not implemented.
 
 `ImageFilter` (`MIN_OCR_IMAGE_BYTES` 5,000 and `MIN_OCR_IMAGE_SIDE` 100 px) skips logos
 and icons before OCR: PPTX pictures and .msg image attachments under either size.
@@ -482,6 +509,12 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 
 ## Changes by version
 
+- **1.2.1**
+  - `MAX_FILE_BYTES` is 12,000,000 bytes (was 64 MiB), the largest file that fits in a
+    Model Serving request once base64-encoded. Larger files never reached the model:
+    Model Serving rejects them with HTTP 400. See
+    [Request size](#request-size-16-mib-per-request).
+  - Parsing and output are otherwise unchanged, and so are the parser versions.
 - **1.2.0**
   - Plain text (`.txt`, `TextParser` 1.0.0) and CSV (`.csv`, `CsvParser` 1.0.0). Text
     content is identified by `PlainText` (a byte-order mark, or UTF-8 or Windows-1252
