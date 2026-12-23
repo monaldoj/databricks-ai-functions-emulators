@@ -91,7 +91,9 @@ def load_notebook():
               "# Registry and requests",
               "class AiParseDocumentModel")
     ns = {"__name__": "__main__", "CATALOG": "test", "SCHEMA": "test",
-          "EXTRA_ALLOWED_MODELS": ["databricks-gemini-3-8"]}  # set by the workspace configuration cell
+          # set by the workspace configuration cell, from widgets
+          "VISION_ENDPOINT": "databricks-gemini-3-8-flash", "REFORMAT_ENDPOINT": "databricks-gemini-3-8-flash",
+          "EXTRA_ALLOWED_MODELS": ["databricks-gemini-3-8"]}
     for marker in wanted:
         matches = [c for c in cells if marker in c and not c.lstrip().startswith("%")]
         assert len(matches) == 1, f"expected one notebook cell containing {marker!r}"

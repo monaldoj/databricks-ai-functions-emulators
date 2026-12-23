@@ -87,11 +87,11 @@ Its code is upstream's, with the same method and attribute names (`_chat_json`,
 `to_elements()` turns upstream's element dicts into schema `Element`s, dropping any
 that break the strict 2.0 contract, as upstream does when it builds the envelope.
 
-| Setting (configuration cell) | Default | Use |
+| Setting (configuration cells) | Default | Use |
 |---|---|---|
-| `VISION_ENDPOINT` | `databricks-gemini-3-8-flash` | OCR |
-| `REFORMAT_ENDPOINT` | `databricks-gemini-3-8-flash` | Layout |
-| `ALLOWED_MODELS` | the two above and `databricks-gemini-3-8` | Models a row may choose with its `model` column (both calls) and `reformat_model` column (layout calls) ([Choosing the model](README.md#choosing-the-model)) |
+| `VISION_ENDPOINT` (widget and bundle variable `vision_endpoint`) | `databricks-gemini-3-8-flash` | OCR |
+| `REFORMAT_ENDPOINT` (widget and bundle variable `reformat_endpoint`) | `databricks-gemini-3-8-flash` | Layout |
+| `ALLOWED_MODELS` | the two above, plus `extra_allowed_models` (widget and bundle variable; default `databricks-gemini-3-8`) | Models a row may choose with its `model` column (both calls) and `reformat_model` column (layout calls) ([Choosing the model](README.md#choosing-the-model)) |
 | `RENDER_DPI` | 200 | PDF render resolution |
 | `VISION_MAX_TOKENS` | 16384 | OCR reply, per page |
 | `REFORMAT_MAX_TOKENS` | 16384 | Layout reply, per page |

@@ -194,9 +194,10 @@ Vector Search (and the prep-search shim) has an embedding backend to target.
 ## Usage
 
 1. Open a notebook in your Databricks workspace.
-2. Update the configuration cell — set `CATALOG`, `SCHEMA`, and the relevant endpoint /
-   model names (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`, `CHUNKING_MODEL`, etc.) to point
-   at your own Unity Catalog location and preferred FMAPI models.
+2. Set the workspace configuration: the catalog, schema, and model names
+   (`vision_endpoint`, `reformat_endpoint`, `chunking_model`, ...) are widgets at the top
+   of each notebook. With the bundle (below), set them as bundle variables instead;
+   the jobs pass them to the widgets.
 3. Run top to bottom to install dependencies, log and register the model, and create the
    serving endpoint. Then run the notebook's `-test` notebook against the endpoint.
 4. Call the resulting endpoints from SQL (`ai_query`), the Python SDK
@@ -223,9 +224,18 @@ databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog
   it is incremental, and nothing is registered or served until a job runs.
   `bundle run <job>` runs one notebook, which registers a new model version and
   creates or updates its endpoint.
-- Catalog and schema are job parameters (`--var="catalog=..."`,
-  `parse_schema`, `embeddings_schema`), passed to each notebook's `catalog` and
-  `schema` widgets. Run by hand, a notebook uses its widget defaults.
+- What differs between workspaces is a bundle variable, passed by each job to its
+  notebook's widget of the same name: `catalog`, `parse_schema` and `embeddings_schema`
+  (the `schema` widget), `vision_endpoint`, `reformat_endpoint`, and
+  `extra_allowed_models` (ai-parse-document-fmapi), and `chunking_model`
+  (ai-prep-search-fmapi). Set them per target in `databricks.yml` or with
+  `--var="name=value"`. Run by hand, a notebook uses its widget defaults, which match
+  the bundle's.
+- For values specific to your workspace, put them in
+  `.databricks/bundle/<target>/variable-overrides.json` (git-ignored, read by every
+  bundle command for that target), for example
+  `{"catalog": "my_catalog", "extra_allowed_models": ""}`, instead of passing `--var`
+  each time or committing them.
 - Jobs run on serverless compute, with each notebook's own environment version.
 - The `-test` notebooks call the deployed endpoints, so they depend on the workspace
   (endpoints, credentials, FMAPI access, a volume of sample files). They are uploaded

@@ -36,6 +36,15 @@ variables:
   embeddings_schema:
     description: Schema for the embeddinggemma-2 model
     default: embeddings
+  vision_endpoint:
+    description: Foundation Model API endpoint for OCR in ai-parse-document-fmapi (must accept images)
+    default: databricks-gemini-3-8-flash
+  reformat_endpoint:
+    description: Foundation Model API endpoint for layout in ai-parse-document-fmapi
+    default: databricks-gemini-3-8-flash
+  chunking_model:
+    description: Foundation Model API endpoint for chunk enrichment in ai-prep-search-fmapi
+    default: databricks-gemini-3-8-flash
   extra_allowed_models:
     description: >-
       Comma-separated models a row may choose in ai-parse-document-fmapi besides the
