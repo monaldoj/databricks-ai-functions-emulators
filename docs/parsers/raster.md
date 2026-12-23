@@ -185,5 +185,5 @@ parser, pages, and error count.
   through OCR and layout, page ranges and 2-page batches match the whole file, and raw
   mode returns every page. The whole set takes under a minute.
 - **Not covered locally:** OCR and layout quality. That needs a real FMAPI endpoint:
-  the notebook's smoke-test cells after deployment, or the parsers called with a
+  the test notebook (`ai-parse-document-fmapi-test.ipynb`) after deployment, or the parsers called with a
   connected `VisionPipeline` in a workspace notebook.

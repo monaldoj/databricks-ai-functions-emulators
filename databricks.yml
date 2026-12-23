@@ -1,0 +1,51 @@
+# Declarative Automation Bundle for the notebooks in this repository.
+#
+# Each notebook that deploys a Model Serving endpoint is a job (resources/*.job.yml).
+# Running a job runs its notebook, which registers a new model version and creates or
+# updates the notebook's endpoint. `bundle deploy` only uploads the files and updates
+# the job definitions; nothing is registered or served until a job runs, and
+# `bundle run <job>` runs one notebook at a time.
+#
+# The *-test.ipynb notebooks call the deployed endpoints, so they depend on the
+# workspace (endpoints, credentials, sample volumes). They are uploaded with the bundle
+# but are not jobs: run them by hand from the bundle's workspace folder after a job run.
+#
+#   databricks bundle validate --strict -t dev -p <profile> --var="catalog=<catalog>"
+#   databricks bundle deploy -t dev -p <profile> --var="catalog=<catalog>"
+#   databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog=<catalog>"
+bundle:
+  name: ai-functions-emulators
+
+include:
+  - resources/*.yml
+
+sync:
+  # Only the notebooks are needed in the workspace. mock_data/ is git-ignored, so it
+  # is never uploaded.
+  exclude:
+    - docs/**
+    - tests/**
+
+variables:
+  catalog:
+    description: Unity Catalog catalog where the models are registered
+    default: justinm_demo
+  parse_schema:
+    description: Schema for ai-parse-document-fmapi and ai-prep-search-fmapi
+    default: parse
+  embeddings_schema:
+    description: Schema for the embeddinggemma-2 model
+    default: embeddings
+
+targets:
+  dev:
+    # Jobs are named "[dev <user>] ..." and deployed under the user's home folder.
+    # The notebooks' endpoint and model names are not prefixed: dev and prod in the
+    # same workspace share them.
+    mode: development
+    default: true
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}

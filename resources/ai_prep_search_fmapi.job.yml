@@ -1,0 +1,19 @@
+# Runs ai-prep-search-fmapi.ipynb: logs and registers the model and creates or updates
+# the ai-prep-search-fmapi endpoint. Tests against the deployed endpoints are in
+# ai-prep-search-fmapi-test.ipynb (not a job; it also calls ai-parse-document-fmapi).
+resources:
+  jobs:
+    ai_prep_search_fmapi:
+      name: ai-prep-search-fmapi deploy
+      description: Builds and deploys the ai_prep_search emulator endpoint.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.parse_schema}
+      tasks:
+        - task_key: deploy
+          notebook_task:
+            notebook_path: ../ai-prep-search-fmapi.ipynb

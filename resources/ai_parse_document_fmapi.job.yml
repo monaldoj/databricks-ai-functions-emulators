@@ -1,0 +1,20 @@
+# Runs ai-parse-document-fmapi.ipynb: local check, then logs and registers the model
+# and creates or updates the ai-parse-document-fmapi endpoint. Tests against the
+# deployed endpoint are in ai-parse-document-fmapi-test.ipynb (not a job).
+resources:
+  jobs:
+    ai_parse_document_fmapi:
+      name: ai-parse-document-fmapi deploy
+      description: Builds, checks, and deploys the ai_parse_document 2.0 emulator endpoint.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200   # the endpoint cell waits up to 60 minutes for the endpoint
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.parse_schema}
+      tasks:
+        - task_key: deploy
+          # No compute: serverless. The environment version is the notebook's own.
+          notebook_task:
+            notebook_path: ../ai-parse-document-fmapi.ipynb

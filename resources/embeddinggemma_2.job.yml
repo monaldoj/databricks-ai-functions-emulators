@@ -1,0 +1,19 @@
+# Runs oss-embedding-embeddinggemma-2.ipynb: downloads EmbeddingGemma 2, logs and
+# registers it, and creates or updates the embeddinggemma-2 endpoint (GPU_SMALL).
+# The query test is in oss-embedding-embeddinggemma-2-test.ipynb (not a job).
+resources:
+  jobs:
+    embeddinggemma_2:
+      name: embeddinggemma-2 deploy
+      description: Registers EmbeddingGemma 2 and deploys its GPU serving endpoint.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.embeddings_schema}
+      tasks:
+        - task_key: deploy
+          notebook_task:
+            notebook_path: ../oss-embedding-embeddinggemma-2.ipynb
