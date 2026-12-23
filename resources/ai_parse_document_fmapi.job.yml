@@ -28,3 +28,31 @@ resources:
           # No compute: serverless. The environment version is the notebook's own.
           notebook_task:
             notebook_path: ../ai-parse-document-fmapi.ipynb
+
+# dev and stage: after the deploy task, run the test notebook against the endpoint it just
+# deployed. expected_version is the version the deploy task published (a task value), so
+# the check can't go stale. A failed test fails the run, but the endpoint has already
+# moved to the new model version: fix forward, or redeploy the previous version.
+targets:
+  dev:
+    resources:
+      jobs:
+        ai_parse_document_fmapi:
+          tasks:
+            - &ai_parse_document_fmapi_test
+              task_key: test
+              depends_on:
+                - task_key: deploy
+              notebook_task:
+                notebook_path: ../ai-parse-document-fmapi-test.ipynb
+                base_parameters:
+                  endpoint_name: ${var.parse_endpoint_name}
+                  expected_version: "{{tasks.deploy.values.emulator_version}}"
+                  override_model: ${var.extra_allowed_models}
+                  sample_docs_path: ${var.sample_docs_path}
+  stage:
+    resources:
+      jobs:
+        ai_parse_document_fmapi:
+          tasks:
+            - *ai_parse_document_fmapi_test

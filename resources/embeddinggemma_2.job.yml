@@ -21,3 +21,25 @@ resources:
         - task_key: deploy
           notebook_task:
             notebook_path: ../oss-embedding-embeddinggemma-2.ipynb
+
+# dev and stage: after the deploy task (which waits until the endpoint is Ready), query it.
+targets:
+  dev:
+    resources:
+      jobs:
+        embeddinggemma_2:
+          tasks:
+            - &embeddinggemma_2_test
+              task_key: test
+              depends_on:
+                - task_key: deploy
+              notebook_task:
+                notebook_path: ../oss-embedding-embeddinggemma-2-test.ipynb
+                base_parameters:
+                  endpoint_name: ${var.embedding_endpoint_name}
+  stage:
+    resources:
+      jobs:
+        embeddinggemma_2:
+          tasks:
+            - *embeddinggemma_2_test

@@ -212,58 +212,97 @@ Vector Search (and the prep-search shim) has an embedding backend to target.
 
 ### Deploying with a Declarative Automation Bundle
 
-`databricks.yml` and `resources/` define a bundle with one job per deploy notebook:
+`databricks.yml` and `resources/` define a bundle with one job per deploy notebook. In
+the `dev` and `stage` targets each job has a second task that runs the notebook's
+`-test` notebook against the endpoint the first task deployed:
 
-| Job | Notebook | Endpoint | Test notebook (not a job) |
+| Job | Deploy task (all targets) | Test task (`dev`, `stage`) | Endpoint (`stage`, `prod` / `dev`) |
 |---|---|---|---|
-| `ai_parse_document_fmapi` | `ai-parse-document-fmapi.ipynb` | `ai-parse-document-fmapi` | `ai-parse-document-fmapi-test.ipynb` |
-| `ai_prep_search_fmapi` | `ai-prep-search-fmapi.ipynb` | `ai-prep-search-fmapi` | `ai-prep-search-fmapi-test.ipynb` |
-| `embeddinggemma_2` | `oss-embedding-embeddinggemma-2.ipynb` | `embeddinggemma-2` (GPU) | `oss-embedding-embeddinggemma-2-test.ipynb` |
+| `ai_parse_document_fmapi` | `ai-parse-document-fmapi.ipynb` | `ai-parse-document-fmapi-test.ipynb` | `ai-parse-document-fmapi` / `dev-<user>-ai-parse-document-fmapi` |
+| `ai_prep_search_fmapi` | `ai-prep-search-fmapi.ipynb` | `ai-prep-search-fmapi-test.ipynb` | `ai-prep-search-fmapi` / `dev-<user>-ai-prep-search-fmapi` |
+| `embeddinggemma_2` | `oss-embedding-embeddinggemma-2.ipynb` | `oss-embedding-embeddinggemma-2-test.ipynb` | `embeddinggemma-2` / `dev-<user>-embeddinggemma-2` (GPU) |
 
 ```bash
-databricks bundle validate --strict -t dev -p <profile> --var="catalog=<catalog>"
-databricks bundle deploy -t dev -p <profile> --var="catalog=<catalog>"
-databricks bundle run ai_parse_document_fmapi -t dev -p <profile> --var="catalog=<catalog>"
+databricks bundle validate --strict -t dev
+databricks bundle deploy -t dev
+databricks bundle run ai_parse_document_fmapi -t dev   # deploy task, then test task
 ```
 
-- `bundle deploy` uploads the notebooks and creates or updates the job definitions;
-  it is incremental, and nothing is registered or served until a job runs.
-  `bundle run <job>` runs one notebook, which registers a new model version and
-  creates or updates its endpoint.
+#### Targets
+
+| Target | Mode | Names | Test task | Profile |
+|---|---|---|---|---|
+| `dev` (default) | development | jobs `[dev <user>] ...`, endpoints and models `dev-<user>-...` | yes | `ai-functions-preprod` |
+| `stage` | production | plain, as in `prod` | yes | `ai-functions-preprod` |
+| `prod` | production | plain | no (deploy only) | `ai-functions-prod` |
+
+- `dev` is your own copy: its names are prefixed with your user name, so a dev run
+  never replaces an endpoint other callers use.
+- `stage` has the same settings and names as `prod`, in the preprod workspace: the
+  check before a release goes to prod.
+- With two workspaces (preprod and prod), `dev` and `stage` share preprod; their names
+  don't collide. With three (dev, stage, prod), point `ai-functions-preprod` at the stage
+  workspace and pass `-p` for your dev workspace when deploying `dev`.
+- `stage` and `prod` deploy under the deploying user's home folder (not
+  `/Workspace/Shared`, which every workspace user can write to). For a shared deployment,
+  deploy as a service principal: set `run_as` and a `root_path` in its folder.
+- Promotion: `bundle run <job> -t dev`; after review and merge, `bundle deploy -t stage`
+  and `bundle run <job> -t stage`; then `bundle deploy -t prod` and `bundle run <job> -t prod`.
+
+#### Workspaces and profiles
+
+Each target names a CLI profile (`workspace.profile`) instead of a workspace URL, so no
+workspace host is committed and a target can only reach the workspace its profile points
+at. Create the two profiles once, with the CLI's OAuth sign-in (no secret is stored):
+
+```bash
+databricks auth login --host https://<preprod-workspace> -p ai-functions-preprod
+databricks auth login --host https://<prod-workspace>    -p ai-functions-prod
+databricks auth profiles   # lists profiles and whether their sign-in is still valid
+```
+
+- `-p <profile>` on a command overrides the target's profile (for example a dev
+  workspace in a three-workspace layout).
+- In CI there is no CLI configuration file: create profiles with these names from the CI
+  secrets (or GitHub workload identity federation), or pass `-p` and set
+  `DATABRICKS_HOST` and credentials as environment variables.
+- The CLI configuration file can hold credentials (tokens, client secrets). Never commit it.
+
+#### Variables
+
 - What differs between workspaces is a bundle variable, passed by each job to its
   notebook's widget of the same name: `catalog`, `parse_schema` and `embeddings_schema`
   (the `schema` widget), `vision_endpoint`, `reformat_endpoint`, and
-  `extra_allowed_models` (ai-parse-document-fmapi), and `chunking_model`
+  `extra_allowed_models` (ai-parse-document-fmapi), `chunking_model`
   (ai-prep-search-fmapi), and `<notebook>_endpoint_name` and `<notebook>_model_name`
   (`parse_`, `prep_`, `embedding_`; the `endpoint_name` and `model_name` widgets; models
-  are registered in `catalog.schema`). Set them per target in `databricks.yml` or with
-  `--var="name=value"`. Run by hand, a notebook uses its widget defaults, which match
-  the bundle's.
-- For values specific to your workspace, put them in
-  `.databricks/bundle/<target>/variable-overrides.json` (git-ignored, read by every
-  bundle command for that target), for example
-  `{"catalog": "my_catalog", "extra_allowed_models": ""}`, instead of passing `--var`
-  each time or committing them.
-- Jobs run on serverless compute, with each notebook's own environment version.
-- The `-test` notebooks call the deployed endpoints, so they depend on the workspace
-  (endpoints, credentials, FMAPI access, a volume of sample files). They are uploaded
-  with the bundle but are not jobs: open one from the bundle's workspace folder and run
-  it after the job. `ai-parse-document-fmapi-test` has widgets for the endpoint, an
-  expected version, a model to try as an override, and a sample-file volume.
-- Targets:
-  - `dev` (the default): jobs are named `[dev <user>] ...`, and endpoints and models
-    `dev-<user>-ai-parse-document-fmapi`, ..., so a dev run never replaces an endpoint
-    that prod callers use.
-  - `prod`: the plain names (`ai-parse-document-fmapi`, `ai-prep-search-fmapi`,
-    `embeddinggemma-2`). Deployed under the deploying user's home folder; for a shared
-    production deployment, deploy as a service principal (`run_as` and its own
-    `root_path`).
-- Point the `-test` notebooks' endpoint widgets at the target's names: their defaults
-  are the prod names.
+  are registered in `catalog.schema`). `sample_docs_path` is the volume of sample files
+  for ai-parse-document-fmapi's test task (empty: those checks are skipped).
+- Set them per target in `databricks.yml` or with `--var="name=value"`. For values
+  specific to your workspace, put them in `.databricks/bundle/<target>/variable-overrides.json`
+  (git-ignored, read by every bundle command for that target), for example
+  `{"catalog": "my_catalog", "extra_allowed_models": "", "sample_docs_path": "/Volumes/my_catalog/parse/docs/"}`.
+- Run by hand, a notebook uses its widget defaults, which match the bundle's.
 - `ai-parse-document-fmapi` allows `databricks-gemini-3-8` as a row's model besides the
-  defaults (the `extra_allowed_models` variable and widget, comma-separated). Every
-  allowed model must be served in the workspace, or the endpoint fails to deploy, so
-  where it isn't, pass `--var="extra_allowed_models="`.
+  defaults (`extra_allowed_models`, comma-separated). Every allowed model must be served
+  in the workspace, or the endpoint fails to deploy, so where it isn't, set
+  `extra_allowed_models` to `""`.
+
+#### What each command does
+
+- `bundle deploy` uploads the notebooks and creates or updates the job definitions; it
+  is incremental, and nothing is registered or served until a job runs.
+- `bundle run <job>` runs one job. Its deploy task registers a new model version and
+  creates or updates the endpoint; in `dev` and `stage` its test task then calls that
+  endpoint. A failed test fails the run, but the endpoint has already moved to the new
+  version: fix forward, or redeploy the previous version.
+- ai-parse-document-fmapi's test task gets the version to expect from the deploy task
+  (a task value), and tries `extra_allowed_models` as overrides.
+  ai-prep-search-fmapi's test also calls the parse endpoint, so run that job first.
+- Jobs run on serverless compute, with each notebook's own environment version. The
+  `-test` notebooks can also be run by hand; their widgets default to the prod names.
+- The registered models and endpoints are created by the notebooks, not managed by the
+  bundle: `bundle destroy` removes the jobs and uploaded files only.
 
 ### GovCloud note
 

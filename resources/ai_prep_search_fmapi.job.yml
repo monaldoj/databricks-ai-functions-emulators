@@ -23,3 +23,27 @@ resources:
         - task_key: deploy
           notebook_task:
             notebook_path: ../ai-prep-search-fmapi.ipynb
+
+# dev and stage: after the deploy task, run the test notebook against the endpoint it just
+# deployed. Its first test also calls ai-parse-document-fmapi, so run that job first.
+targets:
+  dev:
+    resources:
+      jobs:
+        ai_prep_search_fmapi:
+          tasks:
+            - &ai_prep_search_fmapi_test
+              task_key: test
+              depends_on:
+                - task_key: deploy
+              notebook_task:
+                notebook_path: ../ai-prep-search-fmapi-test.ipynb
+                base_parameters:
+                  parse_endpoint_name: ${var.parse_endpoint_name}
+                  prep_endpoint_name: ${var.prep_endpoint_name}
+  stage:
+    resources:
+      jobs:
+        ai_prep_search_fmapi:
+          tasks:
+            - *ai_prep_search_fmapi_test
