@@ -296,9 +296,10 @@ less on that step, or to spread a large file's calls over two models' rate limit
 layout.
 
 - **Allowed models.** `ALLOWED_MODELS` in the configuration cell lists the models a
-  row may choose: by default the two defaults and `databricks-gemini-3-8`. The
-  defaults are always allowed. Remove a model the workspace doesn't serve before
-  deploying (see Deployment below). The names are matched without
+  row may choose: the two defaults, which are always allowed, plus the
+  `extra_allowed_models` widget (comma-separated; default `databricks-gemini-3-8`), which
+  the bundle job passes as a parameter. Leave out a model the workspace doesn't serve
+  (see Deployment below). The names are matched without
   case, after trimming spaces.
 - **Before any work.** A name outside the list fails the row with `invalid_model`,
   which names the column and lists the allowed names and the default. It is checked for every row, so a
@@ -436,7 +437,7 @@ Files come from users and are treated as untrusted. A row over any limit returns
 
 | `Limits` field | Configuration constant | Default | Checked |
 |---|---|---|---|
-| `max_file_bytes` | `MAX_FILE_BYTES` | 64 MiB | On the base64 length before decoding, then on the decoded bytes |
+| `max_file_bytes` | `MAX_FILE_BYTES` | 12,000,000 bytes | On the base64 length before decoding, then on the decoded bytes. Set by the Model Serving request limit: see [Request size](#request-size-16-mib-per-request) |
 | `max_uncompressed_bytes` | `MAX_UNCOMPRESSED_BYTES` | 512 MiB | Total unpacked size of the Office ZIP package, before any part is read (zip bombs) |
 | `max_zip_entries` | `MAX_ZIP_ENTRIES` | 10,000 | Entries in the Office ZIP package |
 | `max_sheet_cells` | `MAX_SHEET_CELLS` | 2,000,000 | Populated cells in each selected worksheet (XLSX) |
@@ -444,6 +445,33 @@ Files come from users and are treated as untrusted. A row over any limit returns
 | `max_ocr_images` | `MAX_OCR_IMAGES` | 256 | Distinct pictures OCR'd in one request (PPTX). Over it, the rest are listed in `error_status` (`pictures_not_ocrd`) and the file is still parsed |
 | `max_msg_depth` | `MAX_MSG_DEPTH` | 3 | Nested .msg attachments followed; deeper ones are listed as `attachment_skipped` |
 | `max_package_index_bytes` | | 1 MiB | `[Content_Types].xml` and `_rels/.rels`, read to identify the format |
+
+### Request size: 16 MiB per request
+
+Model Serving rejects any request to a custom-model endpoint over 16 MiB (16,777,216
+bytes), and so does `ai_query`, which sends rows to the endpoint in requests of its own
+(Databricks documents the limit in "Model Serving limits and regions"). The file travels
+base64-encoded, a third larger than the file, so:
+
+- **The largest file is about 12 MB.** `MAX_FILE_BYTES` is 12,000,000 bytes, which is
+  about 16,000,000 base64 characters and leaves room for the other columns.
+- **A larger file never reaches the model.** Model Serving returns HTTP 400 (`Request
+  size cannot exceed 16777216 bytes`) before the emulator can return a `row_error`, so
+  the caller sees that error, not `limit_exceeded`. Through `ai_query`, the query
+  fails, unless it is run with `failOnError => false`, which returns the error for
+  that row.
+- **A file just under the limit** (12,000,000 bytes up to about 12,500,000) reaches the
+  model and gets `row_error: limit_exceeded: file is ... bytes; limit 12,000,000`.
+- **Filter before calling.** A pipeline over a volume should leave out files the
+  endpoint can't receive, for example
+  `WHERE length < 12000000` on `read_files(..., format => 'binaryFile')`, and report
+  them separately.
+- `ai_query` groups rows into requests itself, and the number of rows per request is
+  not documented or configurable. Each request must still fit in 16 MiB.
+
+The managed `ai_parse_document` accepts documents up to 100 MB. Larger files need a
+different way to reach the endpoint (for example a volume path instead of the bytes),
+which is not implemented.
 
 `ImageFilter` (`MIN_OCR_IMAGE_BYTES` 5,000 and `MIN_OCR_IMAGE_SIDE` 100 px) skips logos
 and icons before OCR: PPTX pictures and .msg image attachments under either size.
@@ -467,7 +495,8 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 - Which version is running: the notebook shows its version at the top (the title cell
   must match `EMULATOR_VERSION`; the mock-data test checks it). The endpoint's
   `emulator_version` tag and the `emulator=` field of every serving log line show what
-  is deployed, and the REST smoke-test cell prints both and flags a mismatch.
+  is deployed. The test notebook, `ai-parse-document-fmapi-test.ipynb`, prints the
+  endpoint's version and, given `expected_version`, requires it.
 - Serving logs: logger `ai_parse_document`, at INFO (vision retries:
   `ai_parse_document.vision`). It writes a startup
   line with the emulator and parser versions, one line per row, and the version on
@@ -480,6 +509,12 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
 
 ## Changes by version
 
+- **1.2.1**
+  - `MAX_FILE_BYTES` is 12,000,000 bytes (was 64 MiB), the largest file that fits in a
+    Model Serving request once base64-encoded. Larger files never reached the model:
+    Model Serving rejects them with HTTP 400. See
+    [Request size](#request-size-16-mib-per-request).
+  - Parsing and output are otherwise unchanged, and so are the parser versions.
 - **1.2.0**
   - Plain text (`.txt`, `TextParser` 1.0.0) and CSV (`.csv`, `CsvParser` 1.0.0). Text
     content is identified by `PlainText` (a byte-order mark, or UTF-8 or Windows-1252
@@ -576,8 +611,16 @@ pass its own, such as `XlsxParser(Limits(max_sheet_cells=5))`.
   samples in the docx, xlsx, and pptx folders, are Apache POI test files (`test-data`,
   Apache License 2.0). The `.txt` and `.csv` samples are generated by
   `tests/make_text_samples.py` (made-up content in several encodings and dialects).
-- **Smoke test cells** call the deployed endpoint through REST (in-memory samples)
-  and SQL `ai_query` (files in a volume).
+- **Test notebook** (`ai-parse-document-fmapi-test.ipynb`; in the bundle's `dev` and
+  `stage` targets it runs as the job's second task, after the deploy task, and it can be
+  run by hand; it is a separate notebook because it depends on the workspace) calls the
+  deployed endpoint as a client does: REST with built-in samples (a one-page PDF and a
+  PNG through OCR and layout, a text file, and a CSV), the endpoint's version, the
+  `model` and `reformat_model` columns (rejected names, and an allowed override), and
+  SQL `ai_query` over a volume of sample files. It imports nothing from the deploy
+  notebook. Widgets: `endpoint_name`, `expected_version` (the test task passes the
+  version the deploy task published), `override_model` (comma-separated), and
+  `sample_docs_path`.
 
 ## Design decisions
 

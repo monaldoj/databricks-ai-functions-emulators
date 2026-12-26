@@ -34,7 +34,7 @@ that power them.
 
 ### `ai-parse-document-fmapi.ipynb` — `ai_parse_document` 2.0 for PDF, images, Office, Outlook, text, and CSV
 
-**Version 1.2.0.** Builds and deploys an MLflow pyfunc model
+**Version 1.2.1.** Builds and deploys an MLflow pyfunc model
 (`<catalog>.<schema>.ai-parse-document-fmapi`, endpoint `ai-parse-document-fmapi`) that
 parses PDF, PNG, JPEG, DOCX, XLSX, PPTX (and their macro-enabled versions), legacy Word `.doc` (best effort), Outlook `.msg`, plain text (`.txt`), and CSV files into the
 `ai_parse_document` 2.0 schema, using Databricks Foundation Model APIs where a model is
@@ -109,14 +109,21 @@ is remote FMAPI, so no GPU is needed.
   (`parsed emulator=1.1.0 file=... parser=PdfParser/1.0.0 pages=... total_pages=... truncated=... page_errors=... ms=...`),
   and every row failure. The response keeps the strict 2.0 schema, so
   `metadata.version` is always `"2.0"`. The notebook shows its version at the top, and
-  each release updates the same model and endpoint in place; the smoke-test cell
-  prints the endpoint's `emulator_version` next to the notebook's and flags a mismatch.
+  each release updates the same model and endpoint in place; the test notebook
+  (`ai-parse-document-fmapi-test.ipynb`) prints the endpoint's `emulator_version` and can
+  require a version.
   Changes by version: [docs/parsers/README.md](docs/parsers/README.md#changes-by-version).
 - **Large files.** A whole file is parsed in one request: up to 1024 pages, sheets, or
   slides per row by default, and up to `MAX_OCR_PAGES` (1024) PDF pages. A PDF that
   doesn't finish within the time budget returns the pages done and names the rest in
-  `error_status`; re-request them with `page_index` or `page_start` and `page_limit`. File
-  size, unpacked package size (zip bombs), and cells per sheet are also capped.
+  `error_status`; re-request them with `page_index` or `page_start` and `page_limit`.
+  Unpacked package size (zip bombs) and cells per sheet are also capped.
+- **File size: about 12 MB.** Model Serving, and `ai_query` calling it, accepts at most
+  16 MiB per request, and the file is sent base64-encoded, so the largest file is
+  12,000,000 bytes (`MAX_FILE_BYTES`). Larger files get HTTP 400 from Model Serving
+  before reaching the endpoint; filter them out first (`WHERE length < 12000000` on
+  `read_files`). The managed `ai_parse_document` accepts up to 100 MB. See
+  [docs/parsers/README.md](docs/parsers/README.md#request-size-16-mib-per-request).
 - **FMAPI rate limits.** OCR and layout calls count against the workspace's Foundation
   Model API limits, mainly output tokens per minute (100,000 by default for
   `databricks-gemini-3-8-flash`). Raising that limit is advised before parsing larger
@@ -124,8 +131,10 @@ is remote FMAPI, so no GPU is needed.
   `pages_skipped_time_budget` or as `ocr_failed`. See
   [docs/parsers/README.md](docs/parsers/README.md#foundation-model-api-rate-limits-raise-the-output-token-limit-for-large-files).
 - Includes a local check cell (runs before deployment; PDF, PNG, and PPTX pictures
-  through the real vision code with a stand-in FMAPI client, and in-memory .msg files)
-  and smoke tests via `requests` and SQL `ai_query`.
+  through the real vision code with a stand-in FMAPI client, and in-memory .msg files).
+  Tests against the deployed endpoint are in `ai-parse-document-fmapi-test.ipynb`: REST
+  calls with built-in samples (PDF, PNG, text, CSV), the `model` and `reformat_model`
+  columns, and SQL `ai_query` over a volume of sample files.
 
 Parser documentation: [docs/parsers/](docs/parsers/README.md) covers the overall parsing
 structure and its design decisions, with a page per parser ([PDF and images](docs/parsers/raster.md), [DOCX](docs/parsers/docx.md), [.doc](docs/parsers/doc.md),
@@ -160,7 +169,7 @@ Builds and deploys an MLflow pyfunc model that recreates `ai_prep_search` using 
   (`chunk_id`, `chunk_position`, `chunk_to_retrieve`, `chunk_to_embed`, `metadata`,
   `source_uri`).
 - Served behind a **CPU** Model Serving endpoint.
-- Includes smoke tests, helpers to flatten the JSON envelope (Pandas and Spark
+- Smoke tests are in `ai-prep-search-fmapi-test.ipynb`. Includes helpers to flatten the JSON envelope (Pandas and Spark
   `variant_explode`) into a Delta table for Vector Search, an **end-to-end
   parse → prep → search** pipeline (Python SDK and batch SQL `ai_query`), and a
   **built-in vs custom** side-by-side comparison on the same document.
@@ -191,14 +200,109 @@ Vector Search (and the prep-search shim) has an embedding backend to target.
 ## Usage
 
 1. Open a notebook in your Databricks workspace.
-2. Update the configuration cell — set `CATALOG`, `SCHEMA`, and the relevant endpoint /
-   model names (`VISION_ENDPOINT`, `REFORMAT_ENDPOINT`, `CHUNKING_MODEL`, etc.) to point
-   at your own Unity Catalog location and preferred FMAPI models.
-3. Run top to bottom to install dependencies, log and register the model, create the
-   serving endpoint, and run the smoke tests.
+2. Set the workspace configuration: the catalog, schema, and model names
+   (`vision_endpoint`, `reformat_endpoint`, `chunking_model`, ...) are widgets at the top
+   of each notebook. With the bundle (below), set them as bundle variables instead;
+   the jobs pass them to the widgets.
+3. Run top to bottom to install dependencies, log and register the model, and create the
+   serving endpoint. Then run the notebook's `-test` notebook against the endpoint.
 4. Call the resulting endpoints from SQL (`ai_query`), the Python SDK
    (`serving_endpoints.query`), or any OpenAI-compatible client, and wire them into your
    parse → prep → index → query pipelines.
+
+### Deploying with a Declarative Automation Bundle
+
+`databricks.yml` and `resources/` define a bundle with one job per deploy notebook. In
+the `dev` and `stage` targets each job has a second task that runs the notebook's
+`-test` notebook against the endpoint the first task deployed:
+
+| Job | Deploy task (all targets) | Test task (`dev`, `stage`) | Endpoint (`stage`, `prod` / `dev`) |
+|---|---|---|---|
+| `ai_parse_document_fmapi` | `ai-parse-document-fmapi.ipynb` | `ai-parse-document-fmapi-test.ipynb` | `ai-parse-document-fmapi` / `dev-<user>-ai-parse-document-fmapi` |
+| `ai_prep_search_fmapi` | `ai-prep-search-fmapi.ipynb` | `ai-prep-search-fmapi-test.ipynb` | `ai-prep-search-fmapi` / `dev-<user>-ai-prep-search-fmapi` |
+| `embeddinggemma_2` | `oss-embedding-embeddinggemma-2.ipynb` | `oss-embedding-embeddinggemma-2-test.ipynb` | `embeddinggemma-2` / `dev-<user>-embeddinggemma-2` (GPU) |
+
+```bash
+databricks bundle validate --strict -t dev
+databricks bundle deploy -t dev
+databricks bundle run ai_parse_document_fmapi -t dev   # deploy task, then test task
+```
+
+#### Targets
+
+| Target | Mode | Names | Test task | Profile |
+|---|---|---|---|---|
+| `dev` (default) | development | jobs `[dev <user>] ...`, endpoints and models `dev-<user>-...` | yes | `ai-functions-preprod` |
+| `stage` | production | plain, as in `prod` | yes | `ai-functions-preprod` |
+| `prod` | production | plain | no (deploy only) | `ai-functions-prod` |
+
+- `dev` is your own copy: its names are prefixed with your user name, so a dev run
+  never replaces an endpoint other callers use.
+- `stage` has the same settings and names as `prod`, in the preprod workspace: the
+  check before a release goes to prod.
+- With two workspaces (preprod and prod), `dev` and `stage` share preprod; their names
+  don't collide. With three (dev, stage, prod), point `ai-functions-preprod` at the stage
+  workspace and pass `-p` for your dev workspace when deploying `dev`.
+- `stage` and `prod` deploy under the deploying user's home folder (not
+  `/Workspace/Shared`, which every workspace user can write to). For a shared deployment,
+  deploy as a service principal: set `run_as` and a `root_path` in its folder.
+- Promotion: `bundle run <job> -t dev`; after review and merge, `bundle deploy -t stage`
+  and `bundle run <job> -t stage`; then `bundle deploy -t prod` and `bundle run <job> -t prod`.
+
+#### Workspaces and profiles
+
+Each target names a CLI profile (`workspace.profile`) instead of a workspace URL, so no
+workspace host is committed and a target can only reach the workspace its profile points
+at. Create the two profiles once, with the CLI's OAuth sign-in (no secret is stored):
+
+```bash
+databricks auth login --host https://<preprod-workspace> -p ai-functions-preprod
+databricks auth login --host https://<prod-workspace>    -p ai-functions-prod
+databricks auth profiles   # lists profiles and whether their sign-in is still valid
+```
+
+- `-p <profile>` on a command overrides the target's profile (for example a dev
+  workspace in a three-workspace layout).
+- In CI there is no CLI configuration file: create profiles with these names from the CI
+  secrets (or GitHub workload identity federation), or pass `-p` and set
+  `DATABRICKS_HOST` and credentials as environment variables.
+- The CLI configuration file can hold credentials (tokens, client secrets). Never commit it.
+
+#### Variables
+
+- What differs between workspaces is a bundle variable, passed by each job to its
+  notebook's widget of the same name: `catalog`, `parse_schema` and `embeddings_schema`
+  (the `schema` widget), `vision_endpoint`, `reformat_endpoint`, and
+  `extra_allowed_models` (ai-parse-document-fmapi), `chunking_model`
+  (ai-prep-search-fmapi), and `<notebook>_endpoint_name` and `<notebook>_model_name`
+  (`parse_`, `prep_`, `embedding_`; the `endpoint_name` and `model_name` widgets; models
+  are registered in `catalog.schema`). `sample_docs_path` is the volume of sample files
+  for ai-parse-document-fmapi's test task (empty: those checks are skipped).
+- Set them per target in `databricks.yml` or with `--var="name=value"`. For values
+  specific to your workspace, put them in `.databricks/bundle/<target>/variable-overrides.json`
+  (git-ignored, read by every bundle command for that target), for example
+  `{"catalog": "my_catalog", "extra_allowed_models": "", "sample_docs_path": "/Volumes/my_catalog/parse/docs/"}`.
+- Run by hand, a notebook uses its widget defaults, which match the bundle's.
+- `ai-parse-document-fmapi` allows `databricks-gemini-3-8` as a row's model besides the
+  defaults (`extra_allowed_models`, comma-separated). Every allowed model must be served
+  in the workspace, or the endpoint fails to deploy, so where it isn't, set
+  `extra_allowed_models` to `""`.
+
+#### What each command does
+
+- `bundle deploy` uploads the notebooks and creates or updates the job definitions; it
+  is incremental, and nothing is registered or served until a job runs.
+- `bundle run <job>` runs one job. Its deploy task registers a new model version and
+  creates or updates the endpoint; in `dev` and `stage` its test task then calls that
+  endpoint. A failed test fails the run, but the endpoint has already moved to the new
+  version: fix forward, or redeploy the previous version.
+- ai-parse-document-fmapi's test task gets the version to expect from the deploy task
+  (a task value), and tries `extra_allowed_models` as overrides.
+  ai-prep-search-fmapi's test also calls the parse endpoint, so run that job first.
+- Jobs run on serverless compute, with each notebook's own environment version. The
+  `-test` notebooks can also be run by hand; their widgets default to the prod names.
+- The registered models and endpoints are created by the notebooks, not managed by the
+  bundle: `bundle destroy` removes the jobs and uploaded files only.
 
 ### GovCloud note
 

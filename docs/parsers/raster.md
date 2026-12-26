@@ -87,11 +87,11 @@ Its code is upstream's, with the same method and attribute names (`_chat_json`,
 `to_elements()` turns upstream's element dicts into schema `Element`s, dropping any
 that break the strict 2.0 contract, as upstream does when it builds the envelope.
 
-| Setting (configuration cell) | Default | Use |
+| Setting (configuration cells) | Default | Use |
 |---|---|---|
-| `VISION_ENDPOINT` | `databricks-gemini-3-8-flash` | OCR |
-| `REFORMAT_ENDPOINT` | `databricks-gemini-3-8-flash` | Layout |
-| `ALLOWED_MODELS` | the two above and `databricks-gemini-3-8` | Models a row may choose with its `model` column (both calls) and `reformat_model` column (layout calls) ([Choosing the model](README.md#choosing-the-model)) |
+| `VISION_ENDPOINT` (widget and bundle variable `vision_endpoint`) | `databricks-gemini-3-8-flash` | OCR |
+| `REFORMAT_ENDPOINT` (widget and bundle variable `reformat_endpoint`) | `databricks-gemini-3-8-flash` | Layout |
+| `ALLOWED_MODELS` | the two above, plus `extra_allowed_models` (widget and bundle variable; default `databricks-gemini-3-8`) | Models a row may choose with its `model` column (both calls) and `reformat_model` column (layout calls) ([Choosing the model](README.md#choosing-the-model)) |
 | `RENDER_DPI` | 200 | PDF render resolution |
 | `VISION_MAX_TOKENS` | 16384 | OCR reply, per page |
 | `REFORMAT_MAX_TOKENS` | 16384 | Layout reply, per page |
@@ -124,7 +124,7 @@ element types, confidence, error entries, `image_uri`, and metadata are the same
 | `mime_type` doesn't match the content (a PDF sent as `image/png`) | Ignored; parsed by content | `row_error: content_mismatch: sent as PNG image (...), but the content is PDF (...)` | A wrong label is reported instead of silently ignored |
 | GIF, TIFF, WebP, BMP | Parsed through Pillow as one page | `row_error: unsupported_format: GIF image ... convert it to PNG or JPEG` | The supported list is PDF, PNG, JPEG |
 | More than `MAX_OCR_PAGES` (1024) pages selected | Attempted, within the time budget | `row_error: limit_exceeded` | A hard cap on a single request |
-| File over 64 MiB | Parsed | `row_error: limit_exceeded` | Untrusted input limits |
+| File over `MAX_FILE_BYTES` (12,000,000 bytes) | Parsed | `row_error: limit_exceeded`; files over about 12.5 MB are rejected by Model Serving (HTTP 400) before they reach the model | The 16 MiB Model Serving request limit ([Request size](README.md#request-size-16-mib-per-request)) |
 | Row-level errors (corrupt file, bad base64) | `row_error: <message>` | `row_error: <code>: <message>` | Stable error codes |
 | Page selection | `page_limit`, `page_index` | Also `page_start`, for ranges | Re-running skipped pages, or batching |
 
@@ -185,5 +185,5 @@ parser, pages, and error count.
   through OCR and layout, page ranges and 2-page batches match the whole file, and raw
   mode returns every page. The whole set takes under a minute.
 - **Not covered locally:** OCR and layout quality. That needs a real FMAPI endpoint:
-  the notebook's smoke-test cells after deployment, or the parsers called with a
+  the test notebook (`ai-parse-document-fmapi-test.ipynb`) after deployment, or the parsers called with a
   connected `VisionPipeline` in a workspace notebook.

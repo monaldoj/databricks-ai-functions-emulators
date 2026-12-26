@@ -1,0 +1,49 @@
+# Runs ai-prep-search-fmapi.ipynb: logs and registers the model and creates or updates
+# the ai-prep-search-fmapi endpoint. Tests against the deployed endpoints are in
+# ai-prep-search-fmapi-test.ipynb (not a job; it also calls ai-parse-document-fmapi).
+resources:
+  jobs:
+    ai_prep_search_fmapi:
+      name: ai-prep-search-fmapi deploy
+      description: Builds and deploys the ai_prep_search emulator endpoint.
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.parse_schema}
+        - name: chunking_model
+          default: ${var.chunking_model}
+        - name: endpoint_name
+          default: ${var.prep_endpoint_name}
+        - name: model_name
+          default: ${var.prep_model_name}
+      tasks:
+        - task_key: deploy
+          notebook_task:
+            notebook_path: ../ai-prep-search-fmapi.ipynb
+
+# dev and stage: after the deploy task, run the test notebook against the endpoint it just
+# deployed. Its first test also calls ai-parse-document-fmapi, so run that job first.
+targets:
+  dev:
+    resources:
+      jobs:
+        ai_prep_search_fmapi:
+          tasks:
+            - &ai_prep_search_fmapi_test
+              task_key: test
+              depends_on:
+                - task_key: deploy
+              notebook_task:
+                notebook_path: ../ai-prep-search-fmapi-test.ipynb
+                base_parameters:
+                  parse_endpoint_name: ${var.parse_endpoint_name}
+                  prep_endpoint_name: ${var.prep_endpoint_name}
+  stage:
+    resources:
+      jobs:
+        ai_prep_search_fmapi:
+          tasks:
+            - *ai_prep_search_fmapi_test

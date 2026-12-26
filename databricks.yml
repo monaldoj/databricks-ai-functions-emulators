@@ -1,0 +1,116 @@
+# Declarative Automation Bundle for the notebooks in this repository.
+#
+# Each notebook that deploys a Model Serving endpoint is a job (resources/*.job.yml).
+# Running a job runs its notebook, which registers a new model version and creates or
+# updates the notebook's endpoint. `bundle deploy` only uploads the files and updates
+# the job definitions; nothing is registered or served until a job runs, and
+# `bundle run <job>` runs one notebook at a time.
+#
+# The *-test.ipynb notebooks call the deployed endpoints, so they depend on the
+# workspace (endpoints, credentials, sample volumes). In the dev and stage targets each
+# job runs its test notebook as a second task after the deploy task (resources/*.job.yml);
+# in prod the jobs only deploy. The test notebooks can also be run by hand.
+#
+# Targets, and the CLI profile each one uses (see "Workspaces and profiles" in README.md):
+#
+#   dev    development: your own copy (jobs "[dev <user>] ...", endpoints "dev-<user>-..."),
+#          deploys then tests                                    profile ai-functions-preprod
+#   stage  production settings and plain names, in the preprod workspace;
+#          deploys then tests                                    profile ai-functions-preprod
+#   prod   production settings and plain names; deploys only     profile ai-functions-prod
+#
+#   databricks bundle validate --strict -t dev
+#   databricks bundle deploy -t dev
+#   databricks bundle run ai_parse_document_fmapi -t dev
+bundle:
+  name: ai-functions-emulators
+
+include:
+  - resources/*.yml
+
+sync:
+  # Only the notebooks are needed in the workspace. mock_data/ is git-ignored, so it
+  # is never uploaded.
+  exclude:
+    - docs/**
+    - tests/**
+
+variables:
+  catalog:
+    description: Unity Catalog catalog where the models are registered
+    default: justinm_demo
+  parse_schema:
+    description: Schema for ai-parse-document-fmapi and ai-prep-search-fmapi
+    default: parse
+  embeddings_schema:
+    description: Schema for the embeddinggemma-2 model
+    default: embeddings
+
+  # Endpoint and registered model names (models are registered in catalog.schema). These
+  # defaults are the prod names; the dev target prefixes them, so a dev run never replaces
+  # an endpoint that prod callers use.
+  parse_endpoint_name:
+    default: ai-parse-document-fmapi
+  parse_model_name:
+    default: ai-parse-document-fmapi
+  prep_endpoint_name:
+    default: ai-prep-search-fmapi
+  prep_model_name:
+    default: ai-prep-search-fmapi
+  embedding_endpoint_name:
+    default: embeddinggemma-2
+  embedding_model_name:
+    default: embeddinggemma-2
+  vision_endpoint:
+    description: Foundation Model API endpoint for OCR in ai-parse-document-fmapi (must accept images)
+    default: databricks-gemini-3-8-flash
+  reformat_endpoint:
+    description: Foundation Model API endpoint for layout in ai-parse-document-fmapi
+    default: databricks-gemini-3-8-flash
+  chunking_model:
+    description: Foundation Model API endpoint for chunk enrichment in ai-prep-search-fmapi
+    default: databricks-gemini-3-8-flash
+  extra_allowed_models:
+    description: >-
+      Comma-separated models a row may choose in ai-parse-document-fmapi besides the
+      defaults. Each must be served in the workspace; set "" where it isn't.
+    default: databricks-gemini-3-8
+  sample_docs_path:
+    description: >-
+      Volume folder of sample files for ai-parse-document-fmapi's test task (dev and
+      stage), sent through REST and ai_query. Empty: those checks are skipped.
+    default: ""
+
+targets:
+  dev:
+    # Jobs are named "[dev <user>] ..." and deployed under the user's home folder, and
+    # endpoints and models are named "dev-<user>-...", so dev runs have their own.
+    mode: development
+    default: true
+    workspace:
+      profile: ai-functions-preprod
+    variables:
+      parse_endpoint_name: dev-${workspace.current_user.short_name}-ai-parse-document-fmapi
+      parse_model_name: dev-${workspace.current_user.short_name}-ai-parse-document-fmapi
+      prep_endpoint_name: dev-${workspace.current_user.short_name}-ai-prep-search-fmapi
+      prep_model_name: dev-${workspace.current_user.short_name}-ai-prep-search-fmapi
+      embedding_endpoint_name: dev-${workspace.current_user.short_name}-embeddinggemma-2
+      embedding_model_name: dev-${workspace.current_user.short_name}-embeddinggemma-2
+
+  stage:
+    # The same settings and names as prod, in the preprod workspace: the check before a
+    # release goes to prod. In a dev/stage/prod layout, point ai-functions-preprod at the
+    # stage workspace. Deployed under the deploying user's home folder (not
+    # /Workspace/Shared, which every workspace user can write to); for a shared
+    # deployment, deploy as a service principal: set run_as and a root_path in its folder.
+    mode: production
+    workspace:
+      profile: ai-functions-preprod
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+  prod:
+    # As stage, in the prod workspace, and the jobs only deploy (no test task).
+    mode: production
+    workspace:
+      profile: ai-functions-prod
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
